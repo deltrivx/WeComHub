@@ -284,7 +284,7 @@ def sync_menu():
 
 # ---------- 指令白名单与执行 (原有成熟逻辑，100% 保持) ----------
 COMMANDS = {
-    "status": ("阵列与系统状态", "mdcmd status | grep -E '^mdState|^mdNumDisks|^mdNumMissing'"),
+    "status": ("主机系统概览", "mdcmd status | grep -E '^mdState|^mdNumDisks|^mdNumMissing'"),
     "array": ("阵列健康与校验", "mdcmd status | grep -E '^mdState|^mdResync|^mdNumInvalid|^sbNumDisks|^mdNumDisabled'"),
     "disk": ("磁盘使用", "df -h /mnt/user | tail -2"),
     "temp": ("CPU/核心温度", "sensors 2>/dev/null | head -20"),
@@ -393,12 +393,46 @@ def _array_lines(title, a, info):
     return lines
 
 def fmt_status():
-    a, info = _array_summary()
-    if not a: return "【系统状态】\n" + info
-    state_map = {"STARTED": "已启动", "STOPPED": "已停止", "NEW_ARRAY": "新阵列", "DISABLED": "已禁用"}
-    lines = ["【系统状态】", "阵列：%s" % state_map.get(a["state"], a["state"]),
-             "已配置成员：%s 块；异常：%s 块；校验成员：%s" % (len(a["members"]), len(a["bad"]), "有" if a["parity"] else "无")]
-    lines.append("重建/校验：进行中（%s）" % a["resync"] if a["resync"] else "重建/校验：空闲")
+    """Host overview; array health is intentionally reported by `array`."""
+    lines = ["【系统概览】"]
+    try:
+        with open("/proc/uptime") as f:
+            seconds = int(float(f.read().split()[0]))
+        days, seconds = divmod(seconds, 86400)
+        hours, seconds = divmod(seconds, 3600)
+        lines.append("运行时长：%d 天 %d 小时 %d 分钟" % (days, hours, seconds // 60))
+        load = os.getloadavg()
+        lines.append("系统负载（1/5/15 分钟）：%.2f / %.2f / %.2f" % load)
+    except (OSError, ValueError):
+        lines.append("运行时间/负载：不可用")
+    cpu_count = os.cpu_count() or 0
+    lines.append("CPU：%s 逻辑核心" % (cpu_count if cpu_count else "不可用"))
+    try:
+        mem = {}
+        with open("/proc/meminfo") as f:
+            for row in f:
+                parts = row.split()
+                if len(parts) >= 2 and parts[0].rstrip(":") in ("MemTotal", "MemAvailable"):
+                    mem[parts[0].rstrip(":")] = int(parts[1])
+        total, available = mem.get("MemTotal", 0), mem.get("MemAvailable", 0)
+        if total:
+            used = total - available
+            lines.append("内存：%.1f / %.1f GiB 已用（%.0f%%）" % (used / 1048576, total / 1048576, used * 100 / total))
+        else:
+            lines.append("内存：不可用")
+    except (OSError, ValueError):
+        lines.append("内存：不可用")
+    try:
+        p = subprocess.run(["docker", "ps", "-a", "--format", "{{.ID}}\t{{.State}}"], capture_output=True, text=True, timeout=8)
+        if p.returncode == 0:
+            rows = [r.split("\t", 1) for r in p.stdout.splitlines() if r.strip()]
+            running = sum(1 for r in rows if len(r) > 1 and r[1].strip().lower() == "running")
+            lines.append("Docker 容器：运行 %d / 共 %d" % (running, len(rows)))
+        else:
+            lines.append("Docker 容器：不可用")
+    except Exception:
+        lines.append("Docker 容器：不可用")
+    lines.append("阵列与磁盘详情：请查询“阵列”（不在系统概览中混报）。")
     return "\n".join(lines)
 
 def fmt_array():

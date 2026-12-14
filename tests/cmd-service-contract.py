@@ -132,6 +132,17 @@ def main():
     mod.apply_config = original_apply_config
     mod.get_cfg = original_get_cfg
 
+    # ---- host overview is distinct from array report ----
+    original_run = mod.subprocess.run
+    try:
+        mod.subprocess.run = lambda *a, **k: types.SimpleNamespace(returncode=1, stdout="", stderr="")
+        overview = mod.fmt_status()
+        array = mod.fmt_array()
+        check("status 为独立主机系统概览", "系统概览" in overview and "系统概览" not in array and "阵列健康与校验" in array, overview)
+        check("status 概览包括 CPU、内存、Docker", "CPU" in overview and "内存" in overview and "Docker 容器" in overview, overview)
+    finally:
+        mod.subprocess.run = original_run
+
     # ---- 路径契约 ----
     code, j, raw = run(mod, TOKEN, "help")
     check("POST /exec 返回 200", code == 200, "code=%s" % code)

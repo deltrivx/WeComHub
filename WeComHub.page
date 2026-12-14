@@ -22,11 +22,15 @@ $agentVars = '/boot/config/plugins/WeComHub/agent-vars.conf';
 $agentConfig = [];
 foreach ([$agent, $agentVars] as $source) {
     if (!is_file($source)) { continue; }
-    foreach (file($source, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
-        if (preg_match('/^\s*(RELAY_HOST|RELAY_PORT|RELAY_PUSH_TOKEN|MIN_IMPORTANCE|TITLE|MESSAGE)=(.*)$/', $line, $m)) {
-            $value = trim($m[2]);
-            if (strlen($value) >= 2 && (($value[0] === '"' && substr($value, -1) === '"') || ($value[0] === "'" && substr($value, -1) === "'"))) { $value = substr($value, 1, -1); }
-            $agentConfig[$m[1]] = $value;
+    $text = file_get_contents($source);
+    // Mirror Unraid NotificationAgents.page: only variables inside hash delimiters count.
+    if (preg_match('/(?m)^#{6,100}\\s*\\r?\\n(.*?)^#{6,100}\\s*$/s', $text, $block)) {
+        foreach (preg_split('/\\r?\\n/', $block[1]) as $line) {
+            if (preg_match('/^\\s*(RELAY_HOST|RELAY_PORT|RELAY_PUSH_TOKEN|MIN_IMPORTANCE|TITLE|MESSAGE)=(.*)$/', $line, $m)) {
+                $value = trim($m[2]);
+                if (strlen($value) >= 2 && (($value[0] === '"' && substr($value, -1) === '"') || ($value[0] === "'" && substr($value, -1) === "'"))) { $value = substr($value, 1, -1); }
+                $agentConfig[$m[1]] = stripcslashes($value);
+            }
         }
     }
 }
@@ -35,12 +39,12 @@ foreach ($agentMap as $ak=>$ck) { if (!array_key_exists($ck, $current) && isset(
 $secret = static fn($k) => !empty($current[$k]) ? '已设置（留空保留）' : '尚未设置';
 $checked = fn($k, $d = 'yes') => (($current[$k] ?? $d) === 'yes') ? ' checked' : '';
 ?>
-<link rel="stylesheet" href="/plugins/WeComHub/assets/WeComHub.css?v=2.0.0">
+<link rel="stylesheet" href="/plugins/WeComHub/assets/WeComHub.css?v=2.0.3">
 
 <div class="wecomhub-wrap">
   <div class="wh-header">
     <div class="wh-title-box">
-      <h2>WeComHub 2.0 企业微信中枢</h2>
+      <h2>WeComHub 2.0.3 企业微信中枢</h2>
       <span class="wh-subtitle">Unraid 系统通知推送到企微 + 企微双向指令与菜单控制</span>
     </div>
     <div class="wh-status-badge" id="wh-service-badge">
@@ -134,8 +138,8 @@ $checked = fn($k, $d = 'yes') => (($current[$k] ?? $d) === 'yes') ? ' checked' :
         </tr>
         <tr>
           <td>通知 Relay Host</td>
-          <td><input type="text" name="NOTIFY_RELAY_HOST" value="<?= htmlspecialchars($current['NOTIFY_RELAY_HOST'] ?? '', ENT_QUOTES, 'UTF-8') ?>" placeholder="relay.example.net" required>
-            <small>供通知代理使用；支持 HTTP relay 地址及其 /notify 接口。</small></td>
+          <td><input type="text" name="NOTIFY_RELAY_HOST" value="<?= htmlspecialchars($current['NOTIFY_RELAY_HOST'] ?? '', ENT_QUOTES, 'UTF-8') ?>" placeholder="留空表示尚未配置">
+            <small>供通知代理使用；支持 HTTP relay 地址及其 /notify 接口；留空表示尚未配置。</small></td>
         </tr>
         <tr>
           <td>通知 Relay Port</td>

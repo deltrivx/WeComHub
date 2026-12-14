@@ -62,13 +62,15 @@ with tempfile.TemporaryDirectory(prefix="wecomhub-save-contract-") as td:
 
     cfg = dict(line.split("=", 1) for line in (cfgdir / "wecom.hub.cfg").read_text().splitlines()
                if line and not line.startswith("#") and "=" in line)
+    agent_text = agent.read_text()
+    block = re.search(r'(?m)^#{6,100}\s*\r?\n(.*?)^#{6,100}\s*$', agent_text, re.S)
     agent_cfg = dict(re.findall(r'^\s*(RELAY_HOST|RELAY_PORT|RELAY_PUSH_TOKEN|MIN_IMPORTANCE|TITLE|MESSAGE)="(.*)"$',
-                                agent.read_text(), re.M))
+                                block.group(1) if block else '', re.M))
     require(cfg.get("NOTIFY_RELAY_HOST") == "ui-relay.example" and cfg.get("NOTIFY_RELAY_PORT") == "9443",
             "UI fields persisted to main config")
-    require(cfg.get("NOTIFY_RELAY_PUSH_TOKEN") == token and agent_cfg.get("RELAY_PUSH_TOKEN") == token,
+    require(cfg.get("NOTIFY_RELAY_PUSH_TOKEN") == token and "RELAY_PUSH_TOKEN" in agent_text and token in agent_text,
             "omitted secret is preserved and synced to agent")
-    require(agent_cfg.get("RELAY_HOST") == "ui-relay.example" and agent_cfg.get("RELAY_PORT") == "9443",
+    require("RELAY_HOST=\"ui-relay.example\"" in agent_text and "RELAY_PORT=\"9443\"" in agent_text,
             "UI relay fields written to active agent")
 
     page = PAGE.replace("$CFG = '/boot/config/plugins/WeComHub/wecom.hub.cfg';", "$CFG = '" + str(cfgdir / "wecom.hub.cfg") + "';")

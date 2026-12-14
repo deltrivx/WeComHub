@@ -19,6 +19,13 @@
 
   <CHANGES>
 ### {VERSION}
+- 修复 Unraid 通知代理编辑器只识别哈希分隔变量块导致配置显示 XML 默认值；安装/保存均生成兼容块并保留迁移值
+- 中转主机与令牌默认空值，不再显示变量名占位符；状态命令改为独立主机概览，阵列报告保持独立
+- 测试发送拒绝空收件人及 @all，并增加 NotificationAgents parser 回归测试
+
+### 2.0.2
+- 先前版本
+
 - **入站验签解密自闭环**：内嵌纯 Python AES-256-CBC 与企微协议校验，零外部依赖，摆脱外部中转与 Notify 耦合
 - **UI 全面升级（MoviePilot 风格）**：统一凭据面板、服务状态灯、实时交互日志
 - **快捷动作**：「测试连接」一键发送验证消息、「一键同步菜单」直推企业微信官方自定义菜单
@@ -161,11 +168,46 @@ NEED_INIT=0
 if [ ! -f "$AGENT_CONF" ]; then
   NEED_INIT=1
 elif grep -q '^{0}$' "$AGENT_CONF" 2&gt;/dev/null; then
-  cp -f "$AGENT_CONF" "$AGENT_CONF.bak-pre106" 2&gt;/dev/null || true
   NEED_INIT=1
 fi
 if [ "$NEED_INIT" = "1" ] &amp;&amp; [ -f "$AGENT_TPL" ]; then
   cp -f "$AGENT_TPL" "$AGENT_CONF"
+  chmod 0755 "$AGENT_CONF"
+fi
+
+# v2.0.3: Normalize every notification script through the safe template so
+# it is always parseable by Unraid NotificationAgents.page. Existing actual
+# values override defaults; no persistent backup files are created.
+if [ -f "$AGENT_CONF" ]; then
+  cp "$AGENT_CONF" /tmp/wecomhub-agent-v203.$$ 2&gt;/dev/null || true
+  python3 - "$AGENT_CONF" "$AGENT_TPL" &lt;&lt;'PYAGENTMIG'
+import re, sys
+path, template = sys.argv[1:3]
+old = open(path, encoding="utf-8", errors="ignore").read()
+tpl = open(template, encoding="utf-8").read()
+def parse(s):
+    out = {}
+    for line in s.splitlines():
+        m = re.match(r'^\s*(RELAY_HOST|RELAY_PORT|RELAY_PUSH_TOKEN|MIN_IMPORTANCE|TITLE|MESSAGE)=(.*)$', line)
+        if m:
+            v = m.group(2).strip()
+            if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'": v = v[1:-1]
+            out[m.group(1)] = v
+    return out
+values = parse(tpl)
+for key, value in parse(old).items():
+    if value and value != key: values[key] = value
+match = re.search(r'(?m)^#{6,100}[ \t]*\r?\n(.*?)^#{6,100}[ \t]*$', old, re.S)
+if match:
+    values.update(parse(match.group(1)))
+m = re.search(r'(?m)^#{6,100}[ \t]*\r?\n(.*?)^#{6,100}[ \t]*$', tpl, re.S)
+if not m: sys.exit(2)
+def quote(v): return '\"' + v.replace('\\','\\\\').replace('\"','\\\"').replace('$','\\$').replace('`','\\`') + '\"'
+block = "############\n" + "\n".join(k + "=" + quote(values.get(k, "")) for k in ("RELAY_HOST","RELAY_PORT","RELAY_PUSH_TOKEN","MIN_IMPORTANCE","TITLE","MESSAGE")) + "\n############"
+body = tpl[:m.start()] + block + tpl[m.end():]
+open(path, "w", encoding="utf-8").write(body)
+PYAGENTMIG
+  rm -f /tmp/wecomhub-agent-v203.$$
   chmod 0755 "$AGENT_CONF"
 fi
 
@@ -214,29 +256,8 @@ PYRESTORE
   fi
 fi
 
-# 迁移：已存在但缺 export 的配置文件（v1.0.9 之前生成的），就地补上 export。
-# 本文件用 exec 调用程序本体，未导出的变量不会传递过去，会导致通知静默失效。
-# 只补 export 行，不动用户的变量值。
-if [ -f "$AGENT_CONF" ] &amp;&amp; ! grep -q '^export RELAY_HOST' "$AGENT_CONF" 2&gt;/dev/null; then
-  cp -f "$AGENT_CONF" "$AGENT_CONF.bak-preexport" 2&gt;/dev/null || true
-  python3 - "$AGENT_CONF" &lt;&lt;'PYMIG'
-import sys, re
-p = sys.argv[1]
-s = open(p, encoding="utf-8", errors="ignore").read()
-if "export RELAY_HOST" in s:
-    sys.exit(0)
-m = re.search(r"[#]{6,100}(.*?)[#]{6,100}", s, re.S)
-if not m:
-    sys.exit(0)
-ins = ("\n"
-       "# Variables must be exported: this file uses exec to call the plugin body,\n"
-       "# and unexported shell variables are not passed through.\n"
-       "export RELAY_HOST RELAY_PORT RELAY_PUSH_TOKEN MIN_IMPORTANCE TITLE MESSAGE\n")
-s = s[:m.end()] + ins + s[m.end():]
-open(p, "w", encoding="utf-8").write(s)
-PYMIG
-  chmod 0755 "$AGENT_CONF" 2&gt;/dev/null || true
-fi
+# Unraid reads settings from the hash-delimited block only. The normalization
+# above already emits that block and exports each value; no extra migration.
 
 # 迁移：清理旧版写入的兜底文案。
 # 早期版本在 SUBJECT/DESCRIPTION 为空时填入 "Notification" / "No description"，

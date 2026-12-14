@@ -179,11 +179,35 @@ if (is_file($agent)) {
         'MESSAGE' => $out['MESSAGE'],
     ];
     $content = file_get_contents($agent);
-    $escaped = static fn($v) => '"'.str_replace(['\\','"','$','`'], ['\\\\','\\"','\\$','\\`'], (string)$v).'"';
-    $content = preg_replace_callback('/(?m)^(RELAY_HOST|RELAY_PORT|RELAY_PUSH_TOKEN|MIN_IMPORTANCE|TITLE|MESSAGE)=.*$/', static function($m) use ($agentValues, $escaped) {
-        return $m[1].'='.$escaped($agentValues[$m[1]]);
-    }, $content);
-    file_put_contents($agent, $content, LOCK_EX);
+    $keys = array_keys($agentValues);
+    $block = "############\\n";
+    $escaped = static fn($v) => '"'.str_replace(['\\\\','"','$','`'], ['\\\\\\\\','\\\\"','\\\\$','\\\\`'], (string)$v).'"';
+    foreach ($agentValues as $key => $value) { $block .= $key.'='.$escaped($value)."\\n"; }
+    $block .= "############";
+    if (preg_match('/(?m)^#{6,100}\\s*\\r?\\n.*?^#{6,100}\\s*$/s', $content)) {
+        $content = preg_replace('/(?m)^#{6,100}[ \\t]*\\r?\\n.*?^#{6,100}[ \\t]*$/s', $block, $content, 1);
+    } else {
+        // Upgrade older agents whose assignments were outside Unraid's parsed block.
+        $oldValues = [];
+        foreach ($keys as $key) {
+            if (preg_match('/(?m)^'.preg_quote($key, '/').'=(.*)$/', $content, $m)) {
+                $raw = trim($m[1]);
+                if (strlen($raw) >= 2 && (($raw[0] === '"' && substr($raw, -1) === '"') || ($raw[0] === "'" && substr($raw, -1) === "'"))) { $raw = substr($raw, 1, -1); }
+                $oldValues[$key] = stripcslashes($raw);
+            }
+        }
+        // Values just saved via this UI win; prior actual settings are backfilled only where blank.
+        $content = preg_replace('/(?m)^(?:'.implode('|', array_map(static fn($k) => preg_quote($k, '/'), $keys)).')=.*\\R?/', '', $content);
+        $content = preg_replace('/(?m)^export RELAY_HOST.*\\R?/', '', $content);
+        foreach ($agentValues as $key => $value) { if ((string)$value === '' && isset($oldValues[$key]) && $oldValues[$key] !== $key) { $agentValues[$key] = $oldValues[$key]; } }
+        $block = "############\\n";
+        foreach ($agentValues as $key => $value) { $block .= $key.'='.$escaped($value)."\\n"; }
+        $block .= "############";
+        $content = "#!/bin/bash\\n".$block."\\n".$content;
+    }
+    $content = preg_replace('/(?m)^export RELAY_HOST.*$/', '', $content);
+    $content = preg_replace('/(?m)^(#{6,100})\\s*$/', "$1\\nexport RELAY_HOST RELAY_PORT RELAY_PUSH_TOKEN MIN_IMPORTANCE TITLE MESSAGE", $content, 1);
+    if (@file_put_contents($agent, $content, LOCK_EX) === false) { fail('cannot update notification agent config'); }
     chmod($agent, 0755);
 }
 $agentVars = '';
