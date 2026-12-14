@@ -17,7 +17,7 @@
 
 | 变量 | 占位符示例 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `RELAY_HOST` | `RELAY_HOST` | 空 | 中转服务地址 |
+| `NOTIFY_RELAY_HOST` | `relay.example.net` | 空 | Unraid 系统通知送达中转服务的主机（与 API egress proxy 独立） |
 | `RELAY_PORT` | `RELAY_PORT` | `8181` | 中转服务端口 |
 | `RELAY_PUSH_TOKEN` | `RELAY_PUSH_TOKEN` | 空 | 与中转服务共享的令牌 |
 | `MIN_IMPORTANCE` | `normal` | `normal` | 最低通知级别：`normal`/`warning`/`alert` |
@@ -68,3 +68,10 @@
 
 无论哪种模式，容器名都必须通过字符集校验（仅 ASCII 字母数字与 `. _ -`）且必须
 真实存在；容器名作为 `docker` 参数传入而非拼接 shell，因此通配模式不会引入命令注入面。
+
+
+## 通知 Relay 字段（实际配置，不是占位符）
+
+通知 Relay 字段由 WeComHub 设置页面管理：Host、Port、Push Token、最低级别、标题和正文模板。已安装系统首次载入时，若主配置尚无对应字段，页面及保存接口会从 Dynamix `WeComHub.sh` / `agent-vars.conf` 回填实际值；之后保存将以 UI 的配置为准并同步到通知 agent。Host/Port 与企业微信 API 出口代理 `RELAY_HOST`/`RELAY_PORT` 分开管理。秘密令牌输入框始终为空，仅显示“已设置（留空保留）”或“尚未设置”；留空保留既有令牌，只有明确勾选清除才删除。新安装可直接在 UI 填入配置，不依赖 User Scripts。测试消息必须填写单个企业微信 UserID，`@all` 会被前后端拒绝。
+
+`状态` 提供短摘要；`阵列` 提供成员槽位、错误、校验保护与重建/校验进度。身份为空的未配置槽不计为磁盘。

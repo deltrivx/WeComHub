@@ -394,8 +394,11 @@ def _array_lines(title, a, info):
 
 def fmt_status():
     a, info = _array_summary()
-    if not a: return "【阵列与系统状态】\n" + info
-    lines = _array_lines("【阵列与系统状态】", a, info)
+    if not a: return "【系统状态】\n" + info
+    state_map = {"STARTED": "已启动", "STOPPED": "已停止", "NEW_ARRAY": "新阵列", "DISABLED": "已禁用"}
+    lines = ["【系统状态】", "阵列：%s" % state_map.get(a["state"], a["state"]),
+             "已配置成员：%s 块；异常：%s 块；校验成员：%s" % (len(a["members"]), len(a["bad"]), "有" if a["parity"] else "无")]
+    lines.append("重建/校验：进行中（%s）" % a["resync"] if a["resync"] else "重建/校验：空闲")
     return "\n".join(lines)
 
 def fmt_array():

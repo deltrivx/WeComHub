@@ -64,13 +64,16 @@ if ($action === 'get_status') {
 
 // ---------- 2. 测试发信 ----------
 if ($action === 'test_send') {
+    $payload = $_POST ?: json_decode(file_get_contents('php://input'), true);
+    $recipient = is_array($payload) ? trim((string)($payload['touser'] ?? '')) : '';
+    if (!preg_match('/^[A-Za-z0-9_.@-]{1,128}$/', $recipient) || $recipient === '@all') { http_response_code(400); fail('specific recipient required; @all is not allowed'); }
     $port = get_cmd_port();
     $token = get_api_token();
     $ctx = stream_context_create([
         'http' => [
             'method' => 'POST',
             'header' => "Content-Type: application/json\r\nAuthorization: Bearer {$token}\r\n",
-            'content' => json_encode(['touser' => '']),
+            'content' => json_encode(['touser' => $recipient]),
             'timeout' => 15
         ]
     ]);
@@ -117,6 +120,20 @@ if (is_file($CFG)) {
         $existing[trim($k)] = trim($v);
     }
 }
+// Backfill active relay settings only when the main config has no saved value.
+$agentDefaults = [];
+foreach ([$AGENT_VARS, '/boot/config/plugins/dynamix/notifications/agents/WeComHub.sh'] as $source) {
+    if (!is_file($source)) { continue; }
+    foreach (file($source, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
+        if (preg_match('/^\s*(RELAY_HOST|RELAY_PORT|RELAY_PUSH_TOKEN|MIN_IMPORTANCE|TITLE|MESSAGE)=(.*)$/', $line, $m)) {
+            $v = trim($m[2]);
+            if (strlen($v) >= 2 && (($v[0] === '"' && substr($v, -1) === '"') || ($v[0] === "'" && substr($v, -1) === "'"))) { $v = substr($v, 1, -1); }
+            $agentDefaults[$m[1]] = $v;
+        }
+    }
+}
+$map = ['RELAY_HOST'=>'NOTIFY_RELAY_HOST','RELAY_PORT'=>'NOTIFY_RELAY_PORT','RELAY_PUSH_TOKEN'=>'NOTIFY_RELAY_PUSH_TOKEN','MIN_IMPORTANCE'=>'MIN_IMPORTANCE','TITLE'=>'TITLE','MESSAGE'=>'MESSAGE'];
+foreach ($map as $ak=>$ck) { if (!array_key_exists($ck, $existing) && isset($agentDefaults[$ak])) { $existing[$ck] = $agentDefaults[$ak]; } }
 $out = array_merge([
     'ENABLE_CMD'=>'yes','LOCAL_CMD_PORT'=>'8181','RESTART_ALLOW_PREFIX'=>'',
     'RELAY_HOST'=>'','RELAY_PORT'=>'8484','RELAY_PUSH_TOKEN'=>'',

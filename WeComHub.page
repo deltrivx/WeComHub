@@ -16,6 +16,22 @@ if (is_file($CFG)) {
         $current[trim($k)] = trim($v);
     }
 }
+// Hydrate legacy installations from the active Unraid notification agent and its vars file.
+$agent = '/boot/config/plugins/dynamix/notifications/agents/WeComHub.sh';
+$agentVars = '/boot/config/plugins/WeComHub/agent-vars.conf';
+$agentConfig = [];
+foreach ([$agent, $agentVars] as $source) {
+    if (!is_file($source)) { continue; }
+    foreach (file($source, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
+        if (preg_match('/^\s*(RELAY_HOST|RELAY_PORT|RELAY_PUSH_TOKEN|MIN_IMPORTANCE|TITLE|MESSAGE)=(.*)$/', $line, $m)) {
+            $value = trim($m[2]);
+            if (strlen($value) >= 2 && (($value[0] === '"' && substr($value, -1) === '"') || ($value[0] === "'" && substr($value, -1) === "'"))) { $value = substr($value, 1, -1); }
+            $agentConfig[$m[1]] = $value;
+        }
+    }
+}
+$agentMap = ['RELAY_HOST'=>'NOTIFY_RELAY_HOST','RELAY_PORT'=>'NOTIFY_RELAY_PORT','RELAY_PUSH_TOKEN'=>'NOTIFY_RELAY_PUSH_TOKEN','MIN_IMPORTANCE'=>'MIN_IMPORTANCE','TITLE'=>'TITLE','MESSAGE'=>'MESSAGE'];
+foreach ($agentMap as $ak=>$ck) { if (!array_key_exists($ck, $current) && isset($agentConfig[$ak])) { $current[$ck] = $agentConfig[$ak]; } }
 $secret = static fn($k) => !empty($current[$k]) ? '已设置（留空保留）' : '尚未设置';
 $checked = fn($k, $d = 'yes') => (($current[$k] ?? $d) === 'yes') ? ' checked' : '';
 ?>
