@@ -393,7 +393,7 @@ def _array_lines(title, a, info):
     return lines
 
 def fmt_status():
-    """Host overview; array health is intentionally reported by `array`."""
+    """Host overview plus a one-line array summary; details stay in `array`."""
     lines = ["【系统概览】"]
     try:
         with open("/proc/uptime") as f:
@@ -432,7 +432,16 @@ def fmt_status():
             lines.append("Docker 容器：不可用")
     except Exception:
         lines.append("Docker 容器：不可用")
-    lines.append("阵列与磁盘详情：请查询“阵列”（不在系统概览中混报）。")
+    a, info = _array_summary()
+    if not a:
+        lines.append("阵列：%s" % info)
+    else:
+        state_map = {"STARTED": "已启动", "STOPPED": "已停止", "NEW_ARRAY": "新阵列", "DISABLED": "已禁用"}
+        state = state_map.get(a["state"], a["state"] or "未知")
+        member_state = "异常" if a["bad"] or not a["members"] else "正常"
+        lines.append("阵列：%s，成员 %d 块（%s），%s" % (
+            state, len(a["members"]), member_state,
+            "有 parity 保护" if a["parity"] else "无 parity 保护"))
     return "\n".join(lines)
 
 def fmt_array():

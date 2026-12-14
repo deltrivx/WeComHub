@@ -134,14 +134,25 @@ def main():
 
     # ---- host overview is distinct from array report ----
     original_run = mod.subprocess.run
+    original_array_data = mod._array_data
     try:
+        sample = "mdState=STARTED\nrdevStatus.0=DISK_OK\nrdevName.0=parity\nrdevId.0=P0\nrdevNumErrors.0=0\nrdevStatus.1=DISK_OK\nrdevName.1=disk1\nrdevId.1=D1\nrdevNumErrors.1=0\nmdResync=0\n"
+        mod._array_data = lambda: (mod._kv(sample), "")
         mod.subprocess.run = lambda *a, **k: types.SimpleNamespace(returncode=1, stdout="", stderr="")
         overview = mod.fmt_status()
         array = mod.fmt_array()
         check("status 为独立主机系统概览", "系统概览" in overview and "系统概览" not in array and "阵列健康与校验" in array, overview)
         check("status 概览包括 CPU、内存、Docker", "CPU" in overview and "内存" in overview and "Docker 容器" in overview, overview)
+        check("status 仅含精简阵列摘要", "阵列：已启动，成员 2 块（正常），有 parity 保护" in overview and "槽位" not in overview and "读写错误" not in overview, overview)
+        check("array 保留成员和健康详情", "槽位 0（parity）" in array and "槽位 1（disk1）" in array and "健康结论：" in array and "校验保护：" in array, array)
+        mod._array_data = lambda: (mod._kv("mdState=STARTED\nrdevStatus.1=DISK_OK\nrdevName.1=disk1\nrdevId.1=D1\nrdevNumErrors.1=0\nmdResync=0\n"), "")
+        missing_parity = mod.fmt_status()
+        check("status 概要明确报告无 parity 保护", "无 parity 保护" in missing_parity and "阵列：已启动" in missing_parity, missing_parity)
+        mod._array_data = lambda: ({}, "test unavailable")
+        check("status 阵列数据不可用时稳妥降级", "阵列：无法读取阵列状态" in mod.fmt_status())
     finally:
         mod.subprocess.run = original_run
+        mod._array_data = original_array_data
 
     # ---- 路径契约 ----
     code, j, raw = run(mod, TOKEN, "help")
