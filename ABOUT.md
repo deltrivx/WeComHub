@@ -3,7 +3,7 @@
 WeComHub 是面向 Unraid 的**企业微信中枢插件**，把原本散落在系统各处的两套脚本统一为一个标准插件：
 
 1. **通知出**：`/boot/config/plugins/dynamix/notifications/agents/WeCom.sh` + `.wecom.env`
-2. **指令入**：`/boot/config/unraid-cmd/unraid_cmd.py`（监听 8181）+ user.scripts 常驻服务
+2. **指令入**：`/etc/rc.d/rc.WeComHub` 管理的独立 Python 服务（监听 8181；User Scripts 仅管理 Python runtime）
 
 目标是接入官方通知代理体系，不再散落脚本、不再改 `/boot/config/go` 兜底。
 

@@ -4,14 +4,14 @@
 
 | 侧 | 入口 | 存储位置 |
 | --- | --- | --- |
-| 通知（出） | 设置 → 通知 → **通知代理** → WeComHub | agent 脚本的变量块 |
+| 通知（出） | 设置 → 通知 → WeComHub UI | `/boot/config/plugins/WeComHub/wecom.hub.cfg`；保存时同步 agent 脚本变量块 |
 | 指令（入） | 设置 → 通知 → **WeComHub** | `/boot/config/plugins/WeComHub/wecom.hub.cfg` |
 
 两侧互不重叠，不存在“改了一处另一处不生效”的情况。
 
 > 以下取值均为**占位符示例**，请替换为你自己的实际值。仓库与文档不含任何真实凭据。
 
-## 通知代理配置项
+## 通知配置项（设置 → 通知 → WeComHub UI）
 
 在通知代理页面填写的变量：
 
@@ -24,6 +24,8 @@
 | `TITLE` | `$SUBJECT` | `$SUBJECT` | 通知标题包含哪些字段 |
 | `MESSAGE` | `$DESCRIPTION` | `$DESCRIPTION` | 通知正文包含哪些字段 |
 
+通知 relay 地址、端口、token、最低重要性及标题/正文模板可在同一 WeComHub UI 配置；点击保存会同步到 Dynamix agent 的配置块，User Scripts 不负责管理 WeComHub 服务。
+
 ## 插件配置项（cfg）
 
 | 键 | 占位符示例 | 默认值 | 说明 |
@@ -32,7 +34,7 @@
 | `LOCAL_CMD_PORT` | `LOCAL_CMD_PORT` | `8181` | 本地指令服务监听端口 |
 | `RESTART_ALLOW_PREFIX` | 空 | 空 | 重启授权范围：空=禁用，`*`=任意容器，其他=前缀匹配 |
 
-> 通知侧**不再**存入本文件。这样安装后只有一处通知配置，且不依赖任何预置值。
+> 通知 UI 参数与指令侧凭据共存于该 cfg；保存时通知字段会同步至 Dynamix agent 配置块，配置入口统一。
 
 ## 为何需要中转
 

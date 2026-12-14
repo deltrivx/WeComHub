@@ -4,7 +4,12 @@
 集成企业微信入站验签解密、指令白名单执行、出站消息推送与菜单同步。
 零外部依赖（纯 Python 标准库），自闭环运行在 Unraid 宿主机。
 """
+import hmac
+import shlex
 import base64
+
+# A deterministic PATH is required when started by emhttp or an array event.
+os_path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 import hashlib
 import json
 import os
@@ -24,13 +29,10 @@ LOG = "/var/log/wecom-hub.log"
 PORT = 8181
 TOKEN = ""
 
+os.environ["PATH"] = os_path
+
 def constant_time_eq(a: str, b: str) -> bool:
-    if len(a) != len(b):
-        return False
-    r = 0
-    for x, y in zip(a, b):
-        r |= ord(x) ^ ord(y)
-    return r == 0
+    return hmac.compare_digest(str(a).encode(), str(b).encode())
 
 
 # ---------- 纯 Python AES-256-CBC 实现 (零依赖) ----------
@@ -173,13 +175,15 @@ def load_config():
             line = line.strip()
             if line and not line.startswith("#") and "=" in line:
                 k, v = line.split("=", 1)
-                cfg[k.strip()] = v.strip()
-    if os.environ.get("LOCAL_CMD_PORT"):
-        cfg["LOCAL_CMD_PORT"] = os.environ.get("LOCAL_CMD_PORT")
+                try:
+                    parts = shlex.split(v.strip(), comments=False)
+                    cfg[k.strip()] = parts[0] if len(parts) == 1 else v.strip()
+                except ValueError:
+                    cfg[k.strip()] = ""
     _CONFIG = cfg
     if cfg.get("LOCAL_CMD_PORT", "").isdigit():
         PORT = int(cfg["LOCAL_CMD_PORT"])
-    TOKEN = cfg.get("RELAY_PUSH_TOKEN") or cfg.get("WECOM_TOKEN") or ""
+    TOKEN = cfg.get("RELAY_PUSH_TOKEN", "")
     return cfg
 
 def get_cfg(k, default=""):
@@ -196,7 +200,7 @@ def apply_config():
         PORT = p
         TOKEN = t
         return p, t, pref
-    return PORT, TOKEN, get_cfg("RESTART_ALLOW_PREFIX", "*")
+    return PORT, TOKEN, get_cfg("RESTART_ALLOW_PREFIX", "")
 
 
 # ---------- 企微 API 通信 ----------
@@ -313,30 +317,91 @@ def _kv(text):
             d[k.strip()] = v.strip()
     return d
 
-def fmt_status():
-    d = _kv(sh("mdcmd status | grep -E '^mdState|^mdNumDisks|^mdNumMissing|^mdResync|^mdNumInvalid'"))
-    if not d: return "无法读取阵列状态（mdcmd 无输出）。"
+def _array_data():
+    """Read full Unraid md status; absent, identity-less slots are not disks."""
+    try:
+        p = subprocess.run(["/usr/local/sbin/mdcmd", "status"], capture_output=True, text=True, timeout=8)
+        text = (p.stdout or "").strip()
+        if p.returncode != 0 or not text:
+            return {}, "mdcmd status failed (exit %s; stderr: %s)" % (p.returncode, (p.stderr or "").strip()[:200])
+        return _kv(text), ""
+    except Exception as e:
+        return {}, "mdcmd status unavailable: %s" % type(e).__name__
+
+def _int_or_zero(value):
+    try: return int(value or 0)
+    except (TypeError, ValueError): return 0
+
+
+def _array_summary():
+    d, err = _array_data()
+    if not d:
+        return None, "无法读取阵列状态（%s）。" % err
     state_map = {"STARTED": "已启动", "STOPPED": "已停止", "NEW_ARRAY": "新阵列", "DISABLED": "已禁用"}
-    lines = ["【阵列与系统状态】"]
-    st = d.get("mdState", "未知")
-    lines.append("阵列状态：%s" % state_map.get(st, st))
-    if "mdNumDisks" in d: lines.append("已安装磁盘：%s 块" % d["mdNumDisks"])
-    if "mdNumMissing" in d: lines.append("缺失磁盘：%s 块" % d["mdNumMissing"])
-    if d.get("mdResync") not in (None, "", "0"): lines.append("正在进行校验/重建：%s" % d["mdResync"])
+    state = d.get("mdState", "未知")
+    absent = {"DISK_NP", "DISK_NP_DSBL"}
+    members = []
+    indexes = set()
+    for key in d:
+        if key.startswith("rdevStatus."):
+            try: indexes.add(int(key.split(".", 1)[1]))
+            except ValueError: pass
+    for key in d:
+        if key.startswith("diskId.") and d[key].strip():
+            try: indexes.add(int(key.split(".", 1)[1]))
+            except ValueError: pass
+    for i in sorted(indexes):
+        status = d.get("rdevStatus.%d" % i, "")
+        name = d.get("rdevName.%d" % i, "").strip()
+        ident = d.get("rdevId.%d" % i, "").strip()
+        # Empty Unraid slots may say DISK_NP or DISK_NP_DSBL; only count as
+        # configured if they retain a device identity/name or a non-empty state.
+        if not (name or ident or d.get("diskId.%d" % i, "").strip()):
+            continue
+        try:
+            errors = int(d.get("rdevNumErrors.%d" % i, "0") or 0)
+        except ValueError:
+            errors = 0
+        members.append({"slot": i, "status": status, "name": name, "errors": errors})
+    bad = [m for m in members if m["status"] != "DISK_OK" or m["errors"] > 0]
+    missing = sum(1 for m in members if m["status"] in {"DISK_NP", "DISK_NP_DSBL"})
+    resync = _int_or_zero(d.get("mdResync", "0"))
+    parity_configured = any(m["slot"] in {0, 29} for m in members)
+    ok = state == "STARTED" and bool(members) and not bad
+    return {"state": state, "members": members, "bad": bad, "missing": missing,
+            "resync": resync, "healthy": ok, "parity": parity_configured,
+            "scope": "array"}, state_map.get(state, state)
+
+def _array_lines(title, a, info):
+    if not a: return [title, info]
+    lines = [title, "阵列状态：%s" % info]
+    if not a["members"]:
+        lines.append("没有检测到已配置的阵列成员磁盘")
+        lines.append("健康结论：无法判断")
+        return lines
+    lines.append("已配置阵列成员：%s 块" % len(a["members"]))
+    for m in a["members"]:
+        label = "槽位 %s" % m["slot"]
+        if m["name"]: label += "（%s）" % m["name"]
+        state = "正常" if m["status"] == "DISK_OK" and not m["errors"] else "异常状态 %s" % m["status"]
+        if m["errors"]: state += "，读写错误 %s" % m["errors"]
+        lines.append("  %s：%s" % (label, state))
+    lines.append("健康结论：%s" % ("阵列已启动，已配置成员状态正常" if a["healthy"] else "已配置成员或阵列状态异常"))
+    lines.append("校验保护：%s" % ("已配置校验成员" if a["parity"] else "未检测到校验成员；数据无 parity 保护"))
+    if a["resync"]: lines.append("校验/重建进度：%s" % a["resync"])
+    lines.append("范围：仅阵列状态与成员读写错误；未执行 SMART 检测，不代表全盘健康。")
+    return lines
+
+def fmt_status():
+    a, info = _array_summary()
+    if not a: return "【阵列与系统状态】\n" + info
+    lines = _array_lines("【阵列与系统状态】", a, info)
     return "\n".join(lines)
 
 def fmt_array():
-    d = _kv(sh("mdcmd status | grep -E '^mdState|^mdResync|^mdNumInvalid|^sbNumDisks|^mdNumDisabled'"))
-    if not d: return "无法读取阵列健康信息（mdcmd 无输出）。"
-    lines = ["【阵列健康与校验】"]
-    st = d.get("mdState", "未知")
-    state_map = {"STARTED": "已启动", "STOPPED": "已停止", "NEW_ARRAY": "新阵列", "DISABLED": "已禁用"}
-    lines.append("阵列状态：%s" % state_map.get(st, st))
-    resync = d.get("mdResync", "0")
-    lines.append("校验状态：未在校验" if resync in (None, "", "0") else "校验状态：进行中（%s）" % resync)
-    if "sbNumDisks" in d: lines.append("缓存池磁盘：%s" % d["sbNumDisks"])
-    if "mdNumDisabled" in d: lines.append("禁用磁盘：%s" % d["mdNumDisabled"])
-    return "\n".join(lines)
+    a, info = _array_summary()
+    if not a: return "【阵列健康与校验】\n" + info
+    return "\n".join(_array_lines("【阵列健康与校验】", a, info))
 
 def fmt_disk():
     out = sh("df -h /mnt/user 2>/dev/null | tail -1")
@@ -369,14 +434,18 @@ def fmt_docker():
     return "\n".join(lines)
 
 def fmt_uptime():
-    out = sh("uptime")
-    if not out: return "无法读取系统运行时间。"
-    if " up " in out:
-        up = out.split(" up ", 1)[1]
-        if "," in up and "load average" in up:
-            up_part, load_part = up.split(",", 1)
-            return "【系统运行时间与负载】\n运行时长：%s\n%s" % (up_part.strip(), load_part.replace("load average:", "平均负载：").strip())
-    return "【系统运行时间与负载】\n" + out
+    try:
+        with open("/proc/uptime") as f:
+            seconds = int(float(f.read().split()[0]))
+        days, seconds = divmod(seconds, 86400)
+        hours, seconds = divmod(seconds, 3600)
+        minutes = seconds // 60
+        load = os.getloadavg()
+        return ("【系统运行时间与负载】\n运行时长：%d 天 %d 小时 %d 分钟"
+                "\n平均负载（1/5/15 分钟）：%.2f / %.2f / %.2f" %
+                (days, hours, minutes, *load))
+    except (OSError, ValueError):
+        return "无法读取系统运行时间。"
 
 FORMATTERS = {
     "status": fmt_status, "array": fmt_array, "disk": fmt_disk,
@@ -390,7 +459,7 @@ def fmt_help():
     for k in order:
         desc = COMMANDS.get(k, ("", ""))[0]
         lines.append("%s / %s - %s" % (zh.get(k, k), k, desc))
-    prefix = get_cfg("RESTART_ALLOW_PREFIX", "*")
+    prefix = get_cfg("RESTART_ALLOW_PREFIX", "")
     if prefix == "*": lines.append("重启 <容器名> - 重启任意容器")
     elif prefix: lines.append("重启 <容器名> - 重启指定容器（前缀 %s*）" % prefix)
     else: lines.append("重启 <容器名> - 未启用")
@@ -400,7 +469,7 @@ def fmt_help():
 def restart_container(name):
     name = (name or "").strip()
     if not name: return "用法: 重启 <容器名>"
-    prefix = get_cfg("RESTART_ALLOW_PREFIX", "*")
+    prefix = get_cfg("RESTART_ALLOW_PREFIX", "")
     if not prefix: return "重启已被禁用（未配置允许前缀）"
     if prefix != "*" and not name.startswith(prefix):
         return "重启不被允许：%s（仅允许前缀 %s*）" % (name, prefix)
@@ -414,6 +483,8 @@ def restart_container(name):
     return "【重启】%s → %s" % (name, st or "已执行")
 
 def dispatch(cmd):
+    if get_cfg("ENABLE_CMD", "yes") != "yes":
+        return "指令交互已禁用"
     raw = (cmd or "").strip()
     if not raw: return fmt_help()
     low = raw.lower()
@@ -451,7 +522,7 @@ def handle_incoming_wecom(plain):
         send_res = send_wecom(res, from_user)
         log("CALLBACK REPLY user=%s errcode=%s" % (from_user, send_res.get("errcode")))
     except Exception as e:
-        log("CALLBACK FAIL err=%s" % e)
+        log("CALLBACK FAIL err=%s" % type(e).__name__)
 
 # ---------- HTTP 服务 ----------
 class Handler(BaseHTTPRequestHandler):
@@ -470,6 +541,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def _q(self):
         return urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+
+    def _authorized(self):
+        token = get_cfg("RELAY_PUSH_TOKEN")
+        provided = self.headers.get("Authorization", "")
+        return bool(token) and constant_time_eq(provided, "Bearer " + token)
 
     def do_GET(self):
         load_config()
@@ -490,11 +566,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(403, "sig mismatch")
             try:
                 plain = wecom_decrypt(echo, aes_key)
-                log("GET echostr verify OK: %s" % plain)
+                log("GET echostr verify OK")
                 return self._send(200, plain)
             except Exception as e:
-                log("GET echostr decrypt FAIL: %s" % e)
+                log("GET echostr decrypt FAIL: %s" % type(e).__name__)
                 return self._send(500, "decrypt fail")
+
+        if path.startswith("/api/") and not self._authorized():
+            return self._send_json(403, {"ok": False, "error": "forbidden"})
 
         if path == "/api/status":
             return self._send_json(200, {
@@ -524,7 +603,14 @@ class Handler(BaseHTTPRequestHandler):
         apply_config()
         path = urllib.parse.urlparse(self.path).path.rstrip("/") or "/"
         q = self._q()
-        n = int(self.headers.get("Content-Length") or 0)
+        if path.startswith("/api/") and not self._authorized():
+            return self._send_json(403, {"ok": False, "error": "forbidden"})
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            if not 0 <= n <= 1048576:
+                raise ValueError()
+        except ValueError:
+            return self._send_json(400, {"ok": False, "error": "invalid body length"})
         raw = self.rfile.read(n) if n else b""
 
         # 1. WeCom XML 回调：包含 msg_signature 且包含 Encrypt，或 raw 以 <xml 开头
@@ -544,20 +630,22 @@ class Handler(BaseHTTPRequestHandler):
                 plain = wecom_decrypt(enc, aes_key)
                 threading.Thread(target=handle_incoming_wecom, args=(plain,), daemon=True).start()
             except Exception as e:
-                log("POST parse/decrypt fail %s" % e)
+                log("POST parse/decrypt fail %s" % type(e).__name__)
             return self._send(200, "ok")
 
         # 2. 内部 API
         if path == "/api/test_send":
             try:
                 p = json.loads(raw.decode("utf-8")) if raw else {}
-                touser = p.get("touser", "@all")
+                touser = p.get("touser", "")
+                if not re.fullmatch(r"[A-Za-z0-9_.@-]{1,128}", touser) or touser == "@all":
+                    return self._send_json(400, {"ok": False, "error": "specific recipient required"})
                 res = send_wecom("【WeComHub】测试消息发送成功！当前时间：%s" % time.strftime("%Y-%m-%d %H:%M:%S"), touser)
                 log("TEST_SEND res=%s" % res)
                 return self._send_json(200, {"ok": res.get("errcode") == 0, "res": res})
             except Exception as e:
-                log("TEST_SEND FAIL err=%s" % e)
-                return self._send_json(500, {"ok": False, "error": str(e)})
+                log("TEST_SEND FAIL err=%s" % type(e).__name__)
+                return self._send_json(500, {"ok": False, "error": type(e).__name__})
 
         if path == "/api/sync_menu":
             try:
@@ -565,16 +653,16 @@ class Handler(BaseHTTPRequestHandler):
                 log("SYNC_MENU res=%s" % res)
                 return self._send_json(200, {"ok": res.get("errcode") == 0, "res": res})
             except Exception as e:
-                log("SYNC_MENU FAIL err=%s" % e)
-                return self._send_json(500, {"ok": False, "error": str(e)})
+                log("SYNC_MENU FAIL err=%s" % type(e).__name__)
+                return self._send_json(500, {"ok": False, "error": type(e).__name__})
 
         if path == "/notify":
             try:
                 p = json.loads(raw.decode("utf-8")) if raw else {}
             except Exception:
                 return self._send_json(400, {"ok": False, "err": "bad json"})
-            token = get_cfg("RELAY_PUSH_TOKEN") or get_cfg("WECOM_TOKEN")
-            if token and p.get("token") != token:
+            token = get_cfg("NOTIFY_RELAY_PUSH_TOKEN") or get_cfg("RELAY_PUSH_TOKEN")
+            if not token or not constant_time_eq(p.get("token", ""), token):
                 return self._send_json(403, {"ok": False, "err": "forbidden"})
             text = p.get("text", "")
             if not text:
@@ -582,10 +670,10 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 res = send_wecom(text, p.get("touser", "@all"))
                 log("NOTIFY_RELAY errcode=%s" % res.get("errcode"))
-                return self._send_json(200, {"ok": True, "res": res})
+                return self._send_json(200, {"ok": res.get("errcode") == 0, "res": res})
             except Exception as e:
-                log("NOTIFY_RELAY FAIL %s" % e)
-                return self._send_json(502, {"ok": False, "err": str(e)})
+                log("NOTIFY_RELAY FAIL %s" % type(e).__name__)
+                return self._send_json(502, {"ok": False, "err": type(e).__name__})
 
         # 3. /exec 与根路径 / (JSON 指令契约)
         if path in ("/exec", "/"):
@@ -593,7 +681,7 @@ class Handler(BaseHTTPRequestHandler):
                 data = json.loads(raw.decode("utf-8")) if raw else {}
             except Exception:
                 return self._send_json(400, {"ok": False, "err": "bad json"})
-            token = get_cfg("RELAY_PUSH_TOKEN") or get_cfg("WECOM_TOKEN")
+            token = get_cfg("RELAY_PUSH_TOKEN")
             req_token = str(data.get("token", ""))
             if not token or not constant_time_eq(req_token, token):
                 return self._send_json(403, {"ok": False, "err": "forbidden"})
@@ -624,7 +712,10 @@ def main():
                     raise
                 continue
             bound_port = port
+            with open("/run/WeComHub.ready", "w") as ready:
+                ready.write(str(os.getpid()))
             log("WeComHub 2.0 cmd service listening on :%d" % port)
+        server.timeout = 1
         server.handle_request()
 
 if __name__ == "__main__":

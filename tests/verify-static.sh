@@ -53,6 +53,12 @@ else
   echo "SKIP php 未安装"
 fi
 
+echo "==> WeComHub 安全契约"
+python3 tests/wecomhub-security-contract.py || fail=1
+
+echo "==> WeComHub lifecycle check"
+sh tests/test-rc-startup.sh || fail=1
+
 echo "==> 真实凭据扫描"
 # 仓库不得包含真实凭据；只允许出现占位符 RELAY_HOST / RELAY_PORT / RELAY_PUSH_TOKEN / LOCAL_CMD_PORT
 if grep -rInE "(sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,})" \

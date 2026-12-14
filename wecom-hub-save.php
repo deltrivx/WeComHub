@@ -10,6 +10,16 @@ $AGENT_VARS = $CFG_DIR . '/agent-vars.conf';
 
 header('Content-Type: application/json; charset=utf-8');
 
+function get_api_token() {
+    global $CFG;
+    if (!is_file($CFG)) { return ''; }
+    foreach (file($CFG, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
+        $parts = explode('=', trim($line), 2);
+        if (trim($parts[0] ?? '') === 'RELAY_PUSH_TOKEN') { return trim($parts[1] ?? ''); }
+    }
+    return '';
+}
+
 function fail($msg) {
     echo json_encode(['ok' => false, 'error' => $msg]);
     exit;
@@ -20,21 +30,24 @@ function get_cmd_port() {
     $port = 8181;
     if (is_file($CFG)) {
         foreach (file($CFG, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
-            if (str_starts_with(trim($line), 'LOCAL_CMD_PORT=')) {
-                $p = trim(explode('=', $line, 2)[1]);
-                if (ctype_digit($p)) { $port = (int)$p; }
-            }
+        if (preg_match('/^\\s*LOCAL_CMD_PORT\\s*=\\s*([0-9]+)/', $line, $m)) { $port = (int)$m[1]; }
         }
     }
     return $port;
 }
 
 $action = $_POST['action'] ?? $_GET['action'] ?? 'save';
+if (!in_array($action, ['get_status', 'test_send', 'sync_menu', 'save'], true)) { fail('unknown action'); }
+if (session_status() !== PHP_SESSION_ACTIVE) { @session_start(); }
+if (!isset($_SESSION['csrf_token']) || !hash_equals($_SESSION['csrf_token'], $_SERVER['HTTP_X_WECOMHUB_CSRF'] ?? $_POST['csrf_token'] ?? '')) {
+    http_response_code(403); fail('CSRF validation failed');
+}
 
 // ---------- 1. 状态与日志查询 ----------
 if ($action === 'get_status') {
     $port = get_cmd_port();
-    $ctx = stream_context_create(['http' => ['timeout' => 3]]);
+    $token = get_api_token();
+    $ctx = stream_context_create(['http' => ['timeout' => 3, 'header' => "Authorization: Bearer {$token}\r\n"]]);
     $status_res = @file_get_contents("http://127.0.0.1:{$port}/api/status", false, $ctx);
     $logs_res   = @file_get_contents("http://127.0.0.1:{$port}/api/recent_logs", false, $ctx);
 
@@ -52,11 +65,12 @@ if ($action === 'get_status') {
 // ---------- 2. 测试发信 ----------
 if ($action === 'test_send') {
     $port = get_cmd_port();
+    $token = get_api_token();
     $ctx = stream_context_create([
         'http' => [
             'method' => 'POST',
-            'header' => 'Content-Type: application/json',
-            'content' => json_encode(['touser' => '@all']),
+            'header' => "Content-Type: application/json\r\nAuthorization: Bearer {$token}\r\n",
+            'content' => json_encode(['touser' => '']),
             'timeout' => 15
         ]
     ]);
@@ -69,10 +83,11 @@ if ($action === 'test_send') {
 // ---------- 3. 同步菜单 ----------
 if ($action === 'sync_menu') {
     $port = get_cmd_port();
+    $token = get_api_token();
     $ctx = stream_context_create([
         'http' => [
             'method' => 'POST',
-            'header' => 'Content-Type: application/json',
+            'header' => "Content-Type: application/json\r\nAuthorization: Bearer {$token}\r\n",
             'content' => '{}',
             'timeout' => 15
         ]
@@ -89,19 +104,10 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 $ALLOWED_KEYS = [
-    'WECOM_CORP_ID',
-    'WECOM_AGENT_ID',
-    'WECOM_SECRET',
-    'WECOM_TOKEN',
-    'WECOM_AES_KEY',
-    'LOCAL_CMD_PORT',
-    'RELAY_HOST',
-    'RELAY_PORT',
-    'RELAY_PUSH_TOKEN',
-    'ENABLE_CMD',
-    'RESTART_ALLOW_PREFIX'
+    'WECOM_CORP_ID','WECOM_AGENT_ID','WECOM_SECRET','WECOM_TOKEN','WECOM_AES_KEY',
+    'LOCAL_CMD_PORT','RELAY_HOST','RELAY_PORT','RELAY_PUSH_TOKEN','ENABLE_CMD','RESTART_ALLOW_PREFIX',
+    'NOTIFY_RELAY_HOST','NOTIFY_RELAY_PORT','NOTIFY_RELAY_PUSH_TOKEN','MIN_IMPORTANCE','TITLE','MESSAGE'
 ];
-
 $existing = [];
 if (is_file($CFG)) {
     foreach (file($CFG, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
@@ -111,71 +117,63 @@ if (is_file($CFG)) {
         $existing[trim($k)] = trim($v);
     }
 }
-
-$out = $existing;
+$out = array_merge([
+    'ENABLE_CMD'=>'yes','LOCAL_CMD_PORT'=>'8181','RESTART_ALLOW_PREFIX'=>'',
+    'RELAY_HOST'=>'','RELAY_PORT'=>'8484','RELAY_PUSH_TOKEN'=>'',
+    'NOTIFY_RELAY_HOST'=>'','NOTIFY_RELAY_PORT'=>'8484','NOTIFY_RELAY_PUSH_TOKEN'=>'',
+    'MIN_IMPORTANCE'=>'normal','TITLE'=>'','MESSAGE'=>'',
+    'WECOM_AGENT_ID'=>'1000007','WECOM_CORP_ID'=>'','WECOM_SECRET'=>'','WECOM_TOKEN'=>'','WECOM_AES_KEY'=>''
+], $existing);
+$secretKeys = ['WECOM_SECRET','WECOM_TOKEN','WECOM_AES_KEY','RELAY_PUSH_TOKEN','NOTIFY_RELAY_PUSH_TOKEN'];
+if (!in_array($out['MIN_IMPORTANCE'], ['normal','warning','alert'], true)) { fail('invalid notification importance'); }
+foreach (['TITLE','MESSAGE'] as $k) {
+    if (strpbrk((string)$out[$k], "\r\n\0") !== false) { fail('invalid notification template'); }
+}
 foreach ($ALLOWED_KEYS as $k) {
-    if ($k === 'ENABLE_CMD') {
-        $out[$k] = isset($_POST[$k]) ? 'yes' : 'no';
-    } else {
-        if (isset($_POST[$k])) {
-            $v = trim((string)$_POST[$k]);
-            // 如果用户未修改密码字段（传了空且已有原值），保留原值
-            if (in_array($k, ['WECOM_SECRET', 'WECOM_TOKEN', 'WECOM_AES_KEY', 'RELAY_PUSH_TOKEN']) && $v === '' && !empty($existing[$k])) {
-                $out[$k] = $existing[$k];
-            } else {
-                $out[$k] = $v;
-            }
-        }
-    }
+    if ($k === 'ENABLE_CMD') { $out[$k] = isset($_POST[$k]) ? 'yes' : 'no'; continue; }
+    if (!array_key_exists($k, $_POST)) { continue; }
+    $v = trim((string)$_POST[$k]);
+    $clear = ($_POST['CLEAR_'.$k] ?? '') === 'yes';
+    if (in_array($k, $secretKeys, true) && $v === '' && !$clear) { continue; }
+    $out[$k] = $v;
 }
-
-// 基础校验
-if (!empty($out['LOCAL_CMD_PORT']) && !ctype_digit($out['LOCAL_CMD_PORT'])) {
-    fail("LOCAL_CMD_PORT 必须为数字端口");
+foreach (['LOCAL_CMD_PORT','RELAY_PORT','NOTIFY_RELAY_PORT'] as $k) {
+    if (!ctype_digit((string)$out[$k]) || (int)$out[$k] < 1 || (int)$out[$k] > 65535) { fail($k.' must be a port from 1 to 65535'); }
 }
-if (!empty($out['RELAY_PORT']) && !ctype_digit($out['RELAY_PORT'])) {
-    fail("RELAY_PORT 必须为数字端口");
+foreach (['WECOM_SECRET','WECOM_TOKEN','WECOM_AES_KEY','RELAY_PUSH_TOKEN','NOTIFY_RELAY_PUSH_TOKEN'] as $k) {
+    if (strpbrk((string)$out[$k], "\r\n\0") !== false) { fail('invalid credential format'); }
 }
+if (strpbrk((string)$out['RELAY_HOST'].(string)$out['NOTIFY_RELAY_HOST'], "\r\n\0") !== false) { fail('invalid host'); }
 
-if (!is_dir($CFG_DIR) && !@mkdir($CFG_DIR, 0755, true)) {
-    fail('无法创建配置目录');
+if (!is_dir($CFG_DIR) && !@mkdir($CFG_DIR, 0755, true)) { fail('cannot create configuration directory'); }
+$lines = ["# WeComHub UI managed configuration"];
+foreach ($out as $k => $v) { $lines[] = $k.'='.str_replace(["\r","\n"], '', (string)$v); }
+$tmp = $CFG.'.tmp';
+if (@file_put_contents($tmp, implode("\n", $lines)."\n", LOCK_EX) === false || !@chmod($tmp,0600) || !@rename($tmp,$CFG)) { @unlink($tmp); fail('cannot save configuration'); }
+
+$agent = '/boot/config/plugins/dynamix/notifications/agents/WeComHub.sh';
+if (is_file($agent)) {
+    $agentValues = [
+        'RELAY_HOST' => $out['NOTIFY_RELAY_HOST'],
+        'RELAY_PORT' => $out['NOTIFY_RELAY_PORT'],
+        'RELAY_PUSH_TOKEN' => $out['NOTIFY_RELAY_PUSH_TOKEN'],
+        'MIN_IMPORTANCE' => $out['MIN_IMPORTANCE'],
+        'TITLE' => $out['TITLE'],
+        'MESSAGE' => $out['MESSAGE'],
+    ];
+    $content = file_get_contents($agent);
+    $escaped = static fn($v) => '"'.str_replace(['\\','"','$','`'], ['\\\\','\\"','\\$','\\`'], (string)$v).'"';
+    $content = preg_replace_callback('/(?m)^(RELAY_HOST|RELAY_PORT|RELAY_PUSH_TOKEN|MIN_IMPORTANCE|TITLE|MESSAGE)=.*$/', static function($m) use ($agentValues, $escaped) {
+        return $m[1].'='.$escaped($agentValues[$m[1]]);
+    }, $content);
+    file_put_contents($agent, $content, LOCK_EX);
+    chmod($agent, 0755);
 }
-
-$lines = [
-    "# WeComHub 2.0 Unified Configuration",
-    "# Managed by WeComHub WebGUI. Do not edit by hand.",
-    ""
-];
-foreach ($out as $k => $v) {
-    $lines[] = sprintf('%s=%s', $k, $v);
+$agentVars = '';
+foreach (['NOTIFY_RELAY_HOST'=>'RELAY_HOST','NOTIFY_RELAY_PORT'=>'RELAY_PORT','NOTIFY_RELAY_PUSH_TOKEN'=>'RELAY_PUSH_TOKEN','MIN_IMPORTANCE'=>'MIN_IMPORTANCE','TITLE'=>'TITLE','MESSAGE'=>'MESSAGE'] as $cfgKey=>$agentKey) {
+    $agentVars .= $agentKey.'='.$out[$cfgKey]."\n";
 }
-$body = implode("\n", $lines) . "\n";
-
-if (@file_put_contents($CFG, $body) === false) {
-    fail('写入配置文件失败');
-}
-@chmod($CFG, 0600);
-
-// 同步回填 wecom.env 与 agent-vars.conf，保证旧出站脚本 100% 正常
-$env_lines = [
-    "WECOM_CORP_ID=" . ($out['WECOM_CORP_ID'] ?? ''),
-    "WECOM_SECRET=" . ($out['WECOM_SECRET'] ?? ''),
-    "WECOM_AGENT_ID=" . ($out['WECOM_AGENT_ID'] ?? '1000007'),
-];
-@file_put_contents($WECOM_ENV, implode("\n", $env_lines) . "\n");
-@chmod($WECOM_ENV, 0600);
-
-$agent_vars = [
-    "RELAY_HOST=" . ($out['RELAY_HOST'] ?? '[IP]'),
-    "RELAY_PORT=" . ($out['RELAY_PORT'] ?? '8484'),
-    "RELAY_PUSH_TOKEN=" . ($out['RELAY_PUSH_TOKEN'] ?? ''),
-    "TITLE=",
-    "MESSAGE="
-];
-@file_put_contents($AGENT_VARS, implode("\n", $agent_vars) . "\n");
-@chmod($AGENT_VARS, 0600);
-
-// 重启后台服务使新端口与新凭据生效
+@file_put_contents($CFG_DIR.'/agent-vars.conf', $agentVars, LOCK_EX); @chmod($CFG_DIR.'/agent-vars.conf',0600);
 @shell_exec('/etc/rc.d/rc.WeComHub restart >/dev/null 2>&1 &');
-
-echo json_encode(['ok' => true]);
+echo json_encode(['ok'=>true]);
+?>

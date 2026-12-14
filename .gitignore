@@ -12,5 +12,7 @@ __pycache__/
 *.swp
 
 # 本地覆盖配置（含真实凭据，不得提交）
+*.local
+*.local.*
 *.local.cfg
 .env

@@ -20,23 +20,11 @@ Unraid 企业微信中枢插件：**设置 → 通知** 可视化配置，把 Un
 ## 安装
 
 1. Unraid → 插件 → 安装插件 → 填本仓库 `wecom.hub.plg` 地址。
-2. 打开 **设置 → 通知 → 通知代理**，找到 **WeComHub**，按提示填写后点击 Apply。
+2. 打开 **设置 → 通知 → WeComHub**，配置应用凭据、本地服务、通知 relay、通知级别和消息模板后保存。
 
-**通知侧**（设置 → 通知 → 通知代理 → WeComHub）：
+通知（relay）与企业微信 qyapi 出口代理是不同用途的连接配置；保存在 `/boot/config/plugins/WeComHub/wecom.hub.cfg`，敏感字段不会回显。页面中的通知 relay host/port/token 会同步至 Dynamix 通知 agent 配置块。User Scripts 只管理 Python runtime，不管理 WeComHub 服务。
 
-| 配置项 | 示例（占位符，非真实值） | 说明 |
-| --- | --- | --- |
-| Relay Host | `RELAY_HOST` | 你的中转服务域名或 IP |
-| Relay Port | `RELAY_PORT` | 默认 `8181` |
-| Push Token | `RELAY_PUSH_TOKEN` | 与中转服务共享，用于鉴权 |
-| Minimum Importance | `normal` | 接收的最低通知级别 |
-
-**指令侧**（设置 → 通知 → WeComHub）：本地监听端口与「允许重启的容器名范围」，
-保存在 `/boot/config/plugins/WeComHub/wecom.hub.cfg`。
-
-两侧入口互不重叠，不存在“改了一处另一处不生效”的情况。
-
-> 以上均为通配占位符。请使用你自己的值；仓库与文档中不含任何真实凭据。
+> 仓库示例只使用占位符，不提交真实凭据。
 
 ## 开发
 

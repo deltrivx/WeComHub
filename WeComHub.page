@@ -4,6 +4,8 @@
  * 参考 MoviePilot 设计规范：凭据统归一处、连接测试、一键同步菜单、状态灯、最近交互
  */
 $CFG = '/boot/config/plugins/WeComHub/wecom.hub.cfg';
+if (session_status() !== PHP_SESSION_ACTIVE) { @session_start(); }
+if (empty($_SESSION['csrf_token'])) { $_SESSION['csrf_token'] = bin2hex(random_bytes(32)); }
 
 $current = [];
 if (is_file($CFG)) {
@@ -14,7 +16,7 @@ if (is_file($CFG)) {
         $current[trim($k)] = trim($v);
     }
 }
-$val = fn($k, $d = '') => htmlspecialchars($current[$k] ?? $d);
+$secret = static fn($k) => !empty($current[$k]) ? '已设置（留空保留）' : '尚未设置';
 $checked = fn($k, $d = 'yes') => (($current[$k] ?? $d) === 'yes') ? ' checked' : '';
 ?>
 <link rel="stylesheet" href="/plugins/WeComHub/assets/WeComHub.css?v=2.0.0">
@@ -32,7 +34,8 @@ $checked = fn($k, $d = 'yes') => (($current[$k] ?? $d) === 'yes') ? ' checked' :
   </div>
 
   <form id="wh-form" method="POST" action="/plugins/WeComHub/wecom-hub-save.php">
-    <input type="hidden" name="action" value="save">
+  <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION['csrf_token'] ?? '', ENT_QUOTES, 'UTF-8') ?>">
+  <input type="hidden" name="action" value="save">
 
     <!-- 1. 企微应用凭据 -->
     <div class="wh-card">
@@ -42,78 +45,102 @@ $checked = fn($k, $d = 'yes') => (($current[$k] ?? $d) === 'yes') ? ' checked' :
         <tr>
           <td>企业 ID (CorpID)</td>
           <td>
-            <input type="text" name="WECOM_CORP_ID" value="<?= $val('WECOM_CORP_ID') ?>" placeholder="ww..." required>
+            <input type="text" name="WECOM_CORP_ID" value="<?= htmlspecialchars($current['WECOM_CORP_ID'] ?? '', ENT_QUOTES, 'UTF-8') ?>" placeholder="ww..." required>
             <small>企业微信管理后台「我的企业」底部 CorpID</small>
           </td>
         </tr>
         <tr>
           <td>应用 AgentID</td>
           <td>
-            <input type="text" name="WECOM_AGENT_ID" value="<?= $val('WECOM_AGENT_ID', '1000007') ?>" placeholder="1000007" required>
+            <input type="text" name="WECOM_AGENT_ID" value="<?= htmlspecialchars($current['WECOM_AGENT_ID'] ?? '1000007', ENT_QUOTES, 'UTF-8') ?>" placeholder="1000007" required>
             <small>应用管理中的 AgentId，例如 1000007</small>
           </td>
         </tr>
         <tr>
           <td>应用 Secret</td>
           <td>
-            <input type="password" name="WECOM_SECRET" value="<?= $val('WECOM_SECRET') ?>" placeholder="••••••••••••••••" autocomplete="new-password">
+            <input type="password" name="WECOM_SECRET" value="" placeholder="<?= $secret('WECOM_SECRET') ?>" autocomplete="new-password">
+            <label><input type="checkbox" name="CLEAR_WECOM_SECRET" value="yes"> 明确清除</label>
             <small>应用详情页 Secret</small>
           </td>
         </tr>
         <tr>
           <td>回调 Token</td>
           <td>
-            <input type="password" name="WECOM_TOKEN" value="<?= $val('WECOM_TOKEN') ?>" placeholder="接收消息服务器配置的 Token" autocomplete="new-password">
+            <input type="password" name="WECOM_TOKEN" value="" placeholder="<?= $secret('WECOM_TOKEN') ?>" autocomplete="new-password">
+            <label><input type="checkbox" name="CLEAR_WECOM_TOKEN" value="yes"> 明确清除</label>
             <small>应用详情「设置 API 接收」中的 Token</small>
           </td>
         </tr>
         <tr>
           <td>EncodingAESKey</td>
           <td>
-            <input type="password" name="WECOM_AES_KEY" value="<?= $val('WECOM_AES_KEY') ?>" placeholder="43 位 EncodingAESKey" autocomplete="new-password">
+            <input type="password" name="WECOM_AES_KEY" value="" placeholder="<?= $secret('WECOM_AES_KEY') ?>" autocomplete="new-password">
+            <label><input type="checkbox" name="CLEAR_WECOM_AES_KEY" value="yes"> 明确清除</label>
             <small>应用详情「设置 API 接收」中的 43 位 EncodingAESKey</small>
           </td>
         </tr>
       </table>
     </div>
 
-    <!-- 2. 网络与中转 -->
     <div class="wh-card">
-      <div class="wh-card-title">网络与反向代理</div>
-      <div class="wh-card-desc">由于家宽出口 IP 漂移，发信走 VPS 8484 代理直连；回调经 VPS Nginx 8181 透传穿透打回本地</div>
+      <div class="wh-card-title">通知中转（本机服务）</div>
+      <div class="wh-card-desc">配置通知 relay 与企业微信 API 出口代理。通知 relay 字段与 WeComHub /notify 接口认证使用的 token 独立；本地服务监听端口用于回调及指令 API。</div>
       <table class="wh-table">
         <tr>
           <td>本地服务监听端口</td>
           <td>
-            <input type="number" name="LOCAL_CMD_PORT" value="<?= $val('LOCAL_CMD_PORT', '8181') ?>" placeholder="8181" required>
+            <input type="number" name="LOCAL_CMD_PORT" value="<?= htmlspecialchars($current['LOCAL_CMD_PORT'] ?? '8181', ENT_QUOTES, 'UTF-8') ?>" placeholder="8181" required>
             <small>本地独立服务监听端口（对应 FRP localPort 8181，VPS 远程 10081）</small>
           </td>
         </tr>
         <tr>
-          <td>出口代理 Host</td>
+          <td>企业微信 API 出口代理 Host</td>
           <td>
-            <input type="text" name="RELAY_HOST" value="<?= $val('RELAY_HOST', '[IP]') ?>" placeholder="VPS IP 或域名">
-            <small>VPS 反代 IP，出站发信时使用该 IP 规避家宽出口 IP 漂移</small>
+            <input type="text" name="RELAY_HOST" value="<?= htmlspecialchars($current['RELAY_HOST'] ?? '', ENT_QUOTES, 'UTF-8') ?>" placeholder="VPS IP 或域名">
+            <small>企业微信 qyapi 请求的 HTTP 代理地址（若部署代理）</small>
           </td>
         </tr>
         <tr>
-          <td>出口代理 Port</td>
+          <td>企业微信 API 出口代理 Port</td>
           <td>
-            <input type="number" name="RELAY_PORT" value="<?= $val('RELAY_PORT', '8484') ?>" placeholder="8484">
-            <small>VPS 反代端口（默认 8484）</small>
+            <input type="number" name="RELAY_PORT" value="<?= htmlspecialchars($current['RELAY_PORT'] ?? '8484', ENT_QUOTES, 'UTF-8') ?>" placeholder="8484">
+            <small>企业微信 API 出口代理端口；留空可改回直连 API</small>
           </td>
         </tr>
         <tr>
           <td>互访令牌 (Push Token)</td>
           <td>
-            <input type="password" name="RELAY_PUSH_TOKEN" value="<?= $val('RELAY_PUSH_TOKEN') ?>" placeholder="RELAY_PUSH_TOKEN">
-            <small>内部 /exec 与 /notify 接口鉴权令牌</small>
+            <input type="password" name="RELAY_PUSH_TOKEN" value="" placeholder="<?= $secret('RELAY_PUSH_TOKEN') ?>" autocomplete="new-password">
+            <label><input type="checkbox" name="CLEAR_RELAY_PUSH_TOKEN" value="yes"> 明确清除（会禁用内部 API）</label>
+            <small>与通知 agent 使用的 token 独立保存；留空保留原值。</small>
           </td>
+        </tr>
+        <tr>
+          <td>通知 Relay Host</td>
+          <td><input type="text" name="NOTIFY_RELAY_HOST" value="<?= htmlspecialchars($current['NOTIFY_RELAY_HOST'] ?? '', ENT_QUOTES, 'UTF-8') ?>" placeholder="relay.example.net" required>
+            <small>供通知代理使用；支持 HTTP relay 地址及其 /notify 接口。</small></td>
+        </tr>
+        <tr>
+          <td>通知 Relay Port</td>
+          <td><input type="number" name="NOTIFY_RELAY_PORT" value="<?= htmlspecialchars($current['NOTIFY_RELAY_PORT'] ?? '8484', ENT_QUOTES, 'UTF-8') ?>" min="1" max="65535" required>
+            <small>通知代理服务端口；此处不是企业微信 API 出口代理端口。</small></td>
+        </tr>
+        <tr><td>最低通知级别</td><td><select name="MIN_IMPORTANCE">
+          <?php foreach (['normal'=>'全部','warning'=>'警告及以上','alert'=>'严重'] as $level=>$label): ?>
+          <option value="<?= $level ?>"<?= (($current['MIN_IMPORTANCE'] ?? 'normal') === $level) ? ' selected' : '' ?>><?= $label ?></option>
+          <?php endforeach; ?>
+        </select></td></tr>
+        <tr><td>通知标题模板</td><td><input type="text" name="TITLE" value="<?= htmlspecialchars($current['TITLE'] ?? '$SUBJECT', ENT_QUOTES, 'UTF-8') ?>" placeholder="留空跟随系统事件标题"></td></tr>
+        <tr><td>通知正文模板</td><td><textarea name="MESSAGE" rows="4"><?= htmlspecialchars($current['MESSAGE'] ?? '$DESCRIPTION', ENT_QUOTES, 'UTF-8') ?></textarea><small>留空跟随系统通知内容。</small></td></tr>
+        <tr>
+          <td>通知 Push Token</td>
+          <td><input type="password" name="NOTIFY_RELAY_PUSH_TOKEN" value="" placeholder="<?= $secret('NOTIFY_RELAY_PUSH_TOKEN') ?>" autocomplete="new-password">
+            <small>单独用于 /notify；留空保留旧值，需清除时勾选明确清除。</small><label><input type="checkbox" name="CLEAR_NOTIFY_RELAY_PUSH_TOKEN" value="yes"> 明确清除已保存令牌</label></td>
         </tr>
       </table>
     </div>
 
-    <!-- 3. 指令与权限 -->
     <div class="wh-card">
       <div class="wh-card-title">指令与安全权限</div>
       <table class="wh-table">
@@ -129,7 +156,7 @@ $checked = fn($k, $d = 'yes') => (($current[$k] ?? $d) === 'yes') ? ' checked' :
         <tr>
           <td>允许重启容器范围</td>
           <td>
-            <input type="text" name="RESTART_ALLOW_PREFIX" value="<?= $val('RESTART_ALLOW_PREFIX', '*') ?>" placeholder="* = 全部">
+            <input type="text" name="RESTART_ALLOW_PREFIX" value="<?= htmlspecialchars($current['RESTART_ALLOW_PREFIX'] ?? '', ENT_QUOTES, 'UTF-8') ?>" placeholder="* = 全部">
             <small>填 <code>*</code> 允许重启任意容器；填前缀（如 <code>Auto</code>）仅允许匹配前缀；留空完全禁用重启</small>
           </td>
         </tr>
@@ -138,7 +165,8 @@ $checked = fn($k, $d = 'yes') => (($current[$k] ?? $d) === 'yes') ? ' checked' :
 
     <div class="wh-actions-bar">
       <button type="submit" class="wh-btn wh-btn-primary" id="btn-save">保存配置</button>
-      <button type="button" class="wh-btn wh-btn-secondary" id="btn-test">测试发信连接</button>
+      <input type="text" id="wh-test-recipient" placeholder="测试接收人 UserID（仅该用户，不群发）">
+      <button type="button" class="wh-btn wh-btn-secondary" id="btn-test">发送单人测试</button>
       <button type="button" class="wh-btn wh-btn-secondary" id="btn-sync-menu">一键同步企微菜单</button>
       <span id="wh-action-msg"></span>
     </div>

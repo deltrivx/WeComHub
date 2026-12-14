@@ -236,7 +236,7 @@
 变更
 
 - 迁移自旧方案 `/boot/config/plugins/dynamix/notifications/agents/WeCom.sh` + `.wecom.env`：配置从散落 env 文件改为统一 cfg + UI。
-- 迁移自旧方案 `/boot/config/unraid-cmd/unraid_cmd.py` + user.scripts 常驻服务：由 `/etc/rc.d/rc.WeComHub` 接管启停。
+- 迁移自旧方案 `/boot/config/unraid-cmd/unraid_cmd.py` + user.scripts 常驻服务：由 `/etc/rc.d/rc.WeComHub` 接管 WeComHub 启停；User Scripts 仅用于 Python runtime 管理。
 
 安全
 

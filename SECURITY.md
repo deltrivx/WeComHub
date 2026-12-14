@@ -19,15 +19,18 @@
 ## 凭据处理
 
 - 推送令牌保存在 `/boot/config/plugins/WeComHub/wecom.hub.cfg`，由设置页写入。
-- 页面不回显令牌明文，只提示「已设置/未设置」。
-- 仓库、文档、Release 产物中一律使用占位符：`RELAY_HOST`、`RELAY_PORT`、`RELAY_PUSH_TOKEN`、`LOCAL_CMD_PORT`。
+- 页面不回显令牌明文，只提示「已设置/未设置」；敏感字段需明确勾选才清除。
+- `.local` 覆盖文件为运行时私密配置，应由 Git ignore 阻止进入提交。
+- 仓库、文档、Release 产物不得提交生产值或凭据；模板使用空值或示例占位符。
 - `verify.yml` 会扫描 `sk-` / `ghp_` / `gho_` 前缀的真实 token，命中即失败。
 
 ## 指令服务安全
 
 - 只执行内建白名单命令（`help` / `status` / `docker` / `uptime` / `disk`），不拼接任意 shell。
 - `restart <容器>` 默认禁用；仅当配置 `RESTART_ALLOW_PREFIX` 且容器名匹配前缀时允许。
-- 令牌比较使用常量时间比较，避免时序侧信道。
+- 令牌比较使用常量时间比较，避免时序侧信道；管理 API 需 Bearer 鉴权。
+- `/api/*` 不允许未认证读取；状态页 PHP 代理携带服务端令牌并要求 CSRF token。
+- 测试发送只接受单个 UserID，拒绝 `@all`。
 - 服务监听 `LOCAL_CMD_PORT`，仅应通过中转访问；不要把该端口直接暴露到公网。
 
 ## 网络边界
