@@ -108,6 +108,30 @@ def main():
     def check(name, cond, extra=""):
         checks.append((name, bool(cond), extra))
 
+    # ---- test-send recipient safety (send_wecom is a recorder; never sends) ----
+    original_apply_config = mod.apply_config
+    original_get_cfg = mod.get_cfg
+    mod.apply_config = lambda: None
+    mod.get_cfg = lambda key, default="": "contract-token" if key == "RELAY_PUSH_TOKEN" else default
+    sent_recipients = []
+    mod.send_wecom = lambda text, recipient: (sent_recipients.append(recipient) or {"errcode": 0})
+
+    def test_send(recipient):
+        raw = json.dumps({"touser": recipient}).encode("utf-8")
+        h = FakeHandler().make(mod, {}, headers={"Content-Length": str(len(raw)),
+                                "Authorization": "Bearer contract-token"}, path="/api/test_send", raw=raw)
+        h.do_POST()
+        return h.code, json.loads(h.body)
+
+    code, result = test_send("")
+    check("test_send 拒绝空接收人且不发信", code == 400 and not sent_recipients, repr(result))
+    code, result = test_send("@all")
+    check("test_send 拒绝 @all 且不发信", code == 400 and not sent_recipients, repr(result))
+    code, result = test_send("specific-user")
+    check("test_send 仅将指定用户交给发送函数", code == 200 and sent_recipients == ["specific-user"] and result.get("ok"), repr(result))
+    mod.apply_config = original_apply_config
+    mod.get_cfg = original_get_cfg
+
     # ---- 路径契约 ----
     code, j, raw = run(mod, TOKEN, "help")
     check("POST /exec 返回 200", code == 200, "code=%s" % code)

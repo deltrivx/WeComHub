@@ -56,6 +56,12 @@ fi
 echo "==> WeComHub 安全契约"
 python3 tests/wecomhub-security-contract.py || fail=1
 
+echo "==> WeComHub 服务契约"
+python3 tests/cmd-service-contract.py || fail=1
+
+echo "==> WeComHub 配置保存与回填集成契约"
+python3 tests/save-config-contract.py || fail=1
+
 echo "==> WeComHub lifecycle check"
 sh tests/test-rc-startup.sh || fail=1
 
