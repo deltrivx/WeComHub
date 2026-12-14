@@ -92,4 +92,35 @@ with tempfile.TemporaryDirectory(prefix="wecomhub-save-contract-") as td:
     require(secret and secret.group(1) == "已设置（留空保留）" and token not in rendered,
             "secret presence masked without rendering literal token")
 
+# Regression: if the active Unraid agent is blank but the saved UI snapshot exists,
+# opening the WeComHub page must hydrate notification relay fields from plain KEY=value.
+with tempfile.TemporaryDirectory(prefix="wecomhub-page-fallback-") as td:
+    base = pathlib.Path(td)
+    cfgdir = base / "config"
+    cfgdir.mkdir()
+    (cfgdir / "wecom.hub.cfg").write_text("WECOM_CORP_ID=test-corp\n", encoding="utf-8")
+    agentvars = cfgdir / "agent-vars.conf"
+    fallback_token = "fallback-token-sentinel"
+    agentvars.write_text(
+        "RELAY_HOST=127.0.0.1\nRELAY_PORT=8181\nRELAY_PUSH_TOKEN=" + fallback_token +
+        "\nMIN_IMPORTANCE=normal\nTITLE=$SUBJECT\nMESSAGE=$DESCRIPTION\n", encoding="utf-8")
+    page = PAGE.replace("$CFG = '/boot/config/plugins/WeComHub/wecom.hub.cfg';", "$CFG = '" + str(cfgdir / "wecom.hub.cfg") + "';")
+    page = page.replace("'/boot/config/plugins/dynamix/notifications/agents/WeComHub.sh'", "'" + str(base / "missing-agent.sh") + "'")
+    page = page.replace("'/boot/config/plugins/WeComHub/agent-vars.conf'", "'" + str(agentvars) + "'")
+    pagefile = base / "page-fallback.php"
+    pagefile.write_text(page, encoding="utf-8")
+    page_code = (prelude + 'if (function_exists("session_start")) { session_id("wecomhub-page-fallback"); session_start(); } '
+                 '$_SERVER["REQUEST_METHOD"]="GET"; include ' + json.dumps(str(pagefile)) + ';')
+    rendered = subprocess.run(["php", "-r", page_code], text=True, capture_output=True)
+    if rendered.returncode:
+        raise SystemExit("PHP fallback page test failed: " + rendered.stderr.strip())
+    html = rendered.stdout
+    host = re.search(r'<input[^>]*name="NOTIFY_RELAY_HOST"[^>]*value="([^"]*)"', html)
+    port = re.search(r'<input[^>]*name="NOTIFY_RELAY_PORT"[^>]*value="([^"]*)"', html)
+    secret = re.search(r'<input[^>]*name="NOTIFY_RELAY_PUSH_TOKEN"[^>]*value=""[^>]*placeholder="([^"]*)"', html)
+    require(host and host.group(1) == "127.0.0.1" and port and port.group(1) == "8181",
+            "blank agent page hydrates relay host and port from plain UI snapshot")
+    require(secret and secret.group(1) == "已设置（留空保留）" and fallback_token not in html,
+            "fallback snapshot token is masked in WeComHub UI")
+
 print("All save/hydration integration contracts passed")

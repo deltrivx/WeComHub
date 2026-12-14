@@ -19,9 +19,10 @@
 
   <CHANGES>
 ### {VERSION}
-- 修复 Unraid 通知代理编辑器只识别哈希分隔变量块导致配置显示 XML 默认值；安装/保存均生成兼容块并保留迁移值
-- 中转主机与令牌默认空值，不再显示变量名占位符；状态命令改为独立主机概览，阵列报告保持独立
-- 测试发送拒绝空收件人及 @all，并增加 NotificationAgents parser 回归测试
+- 修复 Unraid `WeComHub.page` 缺少页面元数据头导致 `Invalid .page format`、设置 UI 无法打开的问题。
+- 设置页同时读取哈希分隔通知代理与普通 `agent-vars.conf` UI 快照；通过 UI 保存后继续同步活动通知代理配置。
+- 安装/升级时若活动代理文件存在但 Host 或 Push Token 为空，自动从有效 UI 快照恢复，避免通知代理未配置而静默跳过。
+- 清除历史安装失败测试写入的固定标题/正文，通知恢复使用每条事件的真实标题与描述。
 
 ### 2.0.2
 - 先前版本
@@ -219,6 +220,9 @@ if [ -f "$SNAP" ] &amp;&amp; [ -f "$AGENT_TPL" ]; then
   NEEDS_RESTORE=0
   if [ ! -f "$AGENT_CONF" ]; then
     NEEDS_RESTORE=1
+  elif grep -Eq '^(RELAY_HOST=""|RELAY_PUSH_TOKEN="")$' "$AGENT_CONF" 2&gt;/dev/null; then
+    # A present-but-empty NotificationAgents file is also stale: restore the saved UI snapshot.
+    NEEDS_RESTORE=1
   elif grep -q 'RELAY_HOST="RELAY_HOST"' "$AGENT_CONF" 2&gt;/dev/null; then
     NEEDS_RESTORE=1
   fi
@@ -259,18 +263,17 @@ fi
 # Unraid reads settings from the hash-delimited block only. The normalization
 # above already emits that block and exports each value; no extra migration.
 
-# 迁移：清理旧版写入的兜底文案。
-# 早期版本在 SUBJECT/DESCRIPTION 为空时填入 "Notification" / "No description"，
-# 而这些已解析的兜底值又被写进配置与快照。它们不是用户填的真实值，却会作为显式
-# TITLE/MESSAGE 优先于动态解析，导致每条通知都显示假标题假详情、真实内容被掩盖。
-# 这里把这两个特定值视为“未设置”并清空，让用户重新回到跟随 subject/description。
-for F in "$AGENT_CONF" "/boot/config/plugins/&name;/agent-vars.conf"; do
+# 迁移：清理旧版写入的安装/测试事件文案。
+# 这些固定字符串来自插件安装失败事件或通知代理测试，不是用户期望的模板；若保留，
+# 每条后续通知都会显示相同的旧标题/正文，遮住真实 SUBJECT / DESCRIPTION。
+# 把这几个已知旧值视为未设置，让通知回退到当前事件内容。
+for F in "$AGENT_CONF" "/boot/config/plugins/&name;/agent-vars.conf" "/boot/config/plugins/&name;/wecom.hub.cfg"; do
   [ -f "$F" ] || continue
   python3 - "$F" &lt;&lt;'PYFALLBACK'
 import sys, re
 p = sys.argv[1]
 s = open(p, encoding="utf-8", errors="ignore").read()
-if "Notification" not in s and "No description" not in s:
+if "Notification" not in s and "No description" not in s and "plugin: wecom.hub.plg" not in s and "Plugin failed to install" not in s:
     sys.exit(0)
 m = re.search(r"[#]{6,100}(.*?)[#]{6,100}", s, re.S)
 quoted = bool(m)
@@ -283,10 +286,10 @@ for line in seg.splitlines():
     k, v = line.split("=", 1)
     k = k.strip()
     val = v.strip().strip(chr(34)).strip(chr(39))
-    if k == "TITLE" and val == "Notification":
+    if k == "TITLE" and val in ("Notification", "plugin: wecom.hub.plg"):
         val = ""
         changed = True
-    elif k == "MESSAGE" and val == "No description":
+    elif k == "MESSAGE" and val in ("No description", "Plugin failed to install"):
         val = ""
         changed = True
     out.append(k + "=" + (chr(34) + val + chr(34) if quoted else val))

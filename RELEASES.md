@@ -1,5 +1,12 @@
 # Releases
 
+## v2.0.5（修复 WeComHub 设置页与通知代理自动恢复）
+
+- 修复 Unraid `WeComHub.page` 缺少 `.page` 元数据头导致设置页一直报 `Invalid .page format`、无法通过 UI 管理配置的问题。
+- 设置页现在能读取 UI 保存的普通 `agent-vars.conf` 快照，不再只解析 NotificationAgents 的哈希分隔块；保存时仍由 UI 同步到实际通知代理文件。
+- 安装/升级时若通知代理文件存在但 Relay Host 或 Push Token 为空，会从有效的 UI 快照自动恢复，避免浏览器通知显示但企业微信代理因未配置而跳过。
+- 清理历史安装失败测试留下的固定通知标题/正文，恢复为事件原始标题与描述。
+
 ## v2.0.3（通知代理编辑器持久化修复）
 
 - 修复 Unraid `NotificationAgents.page` 只解析 `######` 哈希分隔块导致旧格式通知代理配置在编辑器显示 XML 默认值的问题。
