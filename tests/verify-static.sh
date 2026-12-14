@@ -62,6 +62,9 @@ python3 tests/cmd-service-contract.py || fail=1
 echo "==> WeComHub 配置保存与回填集成契约"
 python3 tests/save-config-contract.py || fail=1
 
+echo "==> WeComHub UI / notification fallback regression"
+python3 tests/wecomhub-ui-fallback-contract.py || fail=1
+
 echo "==> Unraid NotificationAgents parser / migration regression"
 python3 tests/notification-agent-parser-contract.py || fail=1
 

@@ -1,3 +1,7 @@
+Menu="Notifications:4"
+Title="WeComHub"
+Tag="commenting"
+---
 <?php
 /**
  * WeComHub 设置页面（设置 → 通知 → WeComHub）
@@ -23,14 +27,19 @@ $agentConfig = [];
 foreach ([$agent, $agentVars] as $source) {
     if (!is_file($source)) { continue; }
     $text = file_get_contents($source);
-    // Mirror Unraid NotificationAgents.page: only variables inside hash delimiters count.
+    // NotificationAgents.page reads the hash-delimited block. The plugin snapshot is plain KEY=value.
     if (preg_match('/(?m)^#{6,100}\\s*\\r?\\n(.*?)^#{6,100}\\s*$/s', $text, $block)) {
-        foreach (preg_split('/\\r?\\n/', $block[1]) as $line) {
-            if (preg_match('/^\\s*(RELAY_HOST|RELAY_PORT|RELAY_PUSH_TOKEN|MIN_IMPORTANCE|TITLE|MESSAGE)=(.*)$/', $line, $m)) {
-                $value = trim($m[2]);
-                if (strlen($value) >= 2 && (($value[0] === '"' && substr($value, -1) === '"') || ($value[0] === "'" && substr($value, -1) === "'"))) { $value = substr($value, 1, -1); }
-                $agentConfig[$m[1]] = stripcslashes($value);
-            }
+        $lines = preg_split('/\\r?\\n/', $block[1]);
+    } elseif ($source === $agentVars) {
+        $lines = preg_split('/\\r?\\n/', $text);
+    } else {
+        $lines = [];
+    }
+    foreach ($lines as $line) {
+        if (preg_match('/^\\s*(RELAY_HOST|RELAY_PORT|RELAY_PUSH_TOKEN|MIN_IMPORTANCE|TITLE|MESSAGE)=(.*)$/', $line, $m)) {
+            $value = trim($m[2]);
+            if (strlen($value) >= 2 && (($value[0] === '"' && substr($value, -1) === '"') || ($value[0] === "'" && substr($value, -1) === "'"))) { $value = substr($value, 1, -1); }
+            $agentConfig[$m[1]] = stripcslashes($value);
         }
     }
 }
@@ -39,12 +48,12 @@ foreach ($agentMap as $ak=>$ck) { if (!array_key_exists($ck, $current) && isset(
 $secret = static fn($k) => !empty($current[$k]) ? '已设置（留空保留）' : '尚未设置';
 $checked = fn($k, $d = 'yes') => (($current[$k] ?? $d) === 'yes') ? ' checked' : '';
 ?>
-<link rel="stylesheet" href="/plugins/WeComHub/assets/WeComHub.css?v=2.0.3">
+<link rel="stylesheet" href="/plugins/WeComHub/assets/WeComHub.css?v=2.0.5">
 
 <div class="wecomhub-wrap">
   <div class="wh-header">
     <div class="wh-title-box">
-      <h2>WeComHub 2.0.3 企业微信中枢</h2>
+      <h2>WeComHub 2.0.5 企业微信中枢</h2>
       <span class="wh-subtitle">Unraid 系统通知推送到企微 + 企微双向指令与菜单控制</span>
     </div>
     <div class="wh-status-badge" id="wh-service-badge">

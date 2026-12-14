@@ -35,6 +35,10 @@ require('if (is_file($agent))' in SAVE and 'preg_replace' in SAVE and '#########
         "save path rewrites agent into parser-compatible block")
 require('PYAGENTMIG' in PLG and 'parse(old)' in PLG,
         "installer migrates legacy agents while preserving real values")
+require('RELAY_HOST=""|RELAY_PUSH_TOKEN=""' in PLG,
+        "installer restores present-but-empty agent config from UI snapshot")
+require('plugin: wecom.hub.plg' in PLG and 'Plugin failed to install' in PLG,
+        "installer clears stale plugin-install test title/body")
 
 # Exercise same migration semantics against an old file with existing values.
 old_values = {"RELAY_HOST": "old-relay.example", "RELAY_PORT": "8555", "RELAY_PUSH_TOKEN": "sentinel"}
