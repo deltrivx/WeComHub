@@ -19,10 +19,10 @@
 
   <CHANGES>
 ### {VERSION}
-- 修复 Unraid `WeComHub.page` 缺少页面元数据头导致 `Invalid .page format`、设置 UI 无法打开的问题。
-- 设置页同时读取哈希分隔通知代理与普通 `agent-vars.conf` UI 快照；通过 UI 保存后继续同步活动通知代理配置。
-- 安装/升级时若活动代理文件存在但 Host 或 Push Token 为空，自动从有效 UI 快照恢复，避免通知代理未配置而静默跳过。
-- 清除历史安装失败测试写入的固定标题/正文，通知恢复使用每条事件的真实标题与描述。
+- Unraid 通知代理重命名为「WeComHub 通知桥接」并移除重复 Relay/Token/标题/正文变量；通知配置统一由 Settings → WeComHub 主页面管理。
+- UI 保存和运行时通知均使用 wecom.hub.cfg；升级时仅将旧代理变量/快照迁移到缺失的主配置项，随后删除旧快照。
+- 企业微信 text API 改为纯文本通知，避免 Markdown 符号和链接标记原样显示；迁移时清理旧插件安装测试标题/正文。
+- 添加单一配置源、安装迁移、UI 保存和纯文本通知回归测试。
 
 ### 2.0.2
 - 先前版本
@@ -176,134 +176,55 @@ if [ "$NEED_INIT" = "1" ] &amp;&amp; [ -f "$AGENT_TPL" ]; then
   chmod 0755 "$AGENT_CONF"
 fi
 
-# v2.0.3: Normalize every notification script through the safe template so
-# it is always parseable by Unraid NotificationAgents.page. Existing actual
-# values override defaults; no persistent backup files are created.
-if [ -f "$AGENT_CONF" ]; then
-  cp "$AGENT_CONF" /tmp/wecomhub-agent-v203.$$ 2&gt;/dev/null || true
-  python3 - "$AGENT_CONF" "$AGENT_TPL" &lt;&lt;'PYAGENTMIG'
-import re, sys
-path, template = sys.argv[1:3]
-old = open(path, encoding="utf-8", errors="ignore").read()
-tpl = open(template, encoding="utf-8").read()
-def parse(s):
+# Single source of truth: relay/format settings live in wecom.hub.cfg.
+# On upgrade, import legacy values only when the canonical key is absent.
+CFG="/boot/config/plugins/&name;/wecom.hub.cfg"
+SNAP="/boot/config/plugins/&name;/agent-vars.conf"
+AGENT_CONF="/boot/config/plugins/dynamix/notifications/agents/&name;.sh"
+AGENT_TPL="/usr/local/emhttp/plugins/&name;/scripts/agent-config-template.sh"
+python3 - "$CFG" "$SNAP" "$AGENT_CONF" &lt;&lt;'PYSINGLE'
+import os, sys
+cfg_path, snap_path, agent_path = sys.argv[1:4]
+def parse(path):
     out = {}
-    for line in s.splitlines():
-        m = re.match(r'^\s*(RELAY_HOST|RELAY_PORT|RELAY_PUSH_TOKEN|MIN_IMPORTANCE|TITLE|MESSAGE)=(.*)$', line)
-        if m:
-            v = m.group(2).strip()
-            if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'": v = v[1:-1]
-            out[m.group(1)] = v
+    try:
+        lines = open(path, encoding="utf-8", errors="ignore")
+    except OSError:
+        return out
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        out[key.strip()] = value
     return out
-values = parse(tpl)
-for key, value in parse(old).items():
-    if value and value != key: values[key] = value
-match = re.search(r'(?m)^#{6,100}[ \t]*\r?\n(.*?)^#{6,100}[ \t]*$', old, re.S)
-if match:
-    values.update(parse(match.group(1)))
-m = re.search(r'(?m)^#{6,100}[ \t]*\r?\n(.*?)^#{6,100}[ \t]*$', tpl, re.S)
-if not m: sys.exit(2)
-def quote(v): return '\"' + v.replace('\\','\\\\').replace('\"','\\\"').replace('$','\\$').replace('`','\\`') + '\"'
-block = "############\n" + "\n".join(k + "=" + quote(values.get(k, "")) for k in ("RELAY_HOST","RELAY_PORT","RELAY_PUSH_TOKEN","MIN_IMPORTANCE","TITLE","MESSAGE")) + "\n############"
-body = tpl[:m.start()] + block + tpl[m.end():]
-open(path, "w", encoding="utf-8").write(body)
-PYAGENTMIG
-  rm -f /tmp/wecomhub-agent-v203.$$
+cfg = parse(cfg_path)
+legacy = parse(snap_path)
+legacy.update(parse(agent_path))
+key_map = {"NOTIFY_RELAY_HOST":"RELAY_HOST", "NOTIFY_RELAY_PORT":"RELAY_PORT", "NOTIFY_RELAY_PUSH_TOKEN":"RELAY_PUSH_TOKEN", "MIN_IMPORTANCE":"MIN_IMPORTANCE", "TITLE":"TITLE", "MESSAGE":"MESSAGE"}
+for target, old in key_map.items():
+    if target not in cfg and old in legacy:
+        cfg[target] = legacy[old]
+for key, value in {"NOTIFY_RELAY_HOST":"", "NOTIFY_RELAY_PORT":"8484", "NOTIFY_RELAY_PUSH_TOKEN":"", "MIN_IMPORTANCE":"normal", "TITLE":"", "MESSAGE":""}.items():
+    cfg.setdefault(key, value)
+if cfg.get("TITLE") in ("Notification", "plugin: wecom.hub.plg"): cfg["TITLE"] = ""
+if cfg.get("MESSAGE") in ("No description", "Plugin failed to install"): cfg["MESSAGE"] = ""
+os.makedirs(os.path.dirname(cfg_path), exist_ok=True)
+with open(cfg_path, "w", encoding="utf-8") as f:
+    f.write("# WeComHub UI managed configuration\n")
+    for key, value in cfg.items(): f.write(key + "=" + value.replace("\r", "").replace("\n", "") + "\n")
+os.chmod(cfg_path, 0o600)
+print("Migrated legacy notification settings to canonical WeComHub config.")
+PYSINGLE
+# NotificationAgents holds no duplicate settings: its XML UI only enables this adapter.
+if [ -f "$AGENT_TPL" ]; then
+  cp -f "$AGENT_TPL" "$AGENT_CONF"
   chmod 0755 "$AGENT_CONF"
 fi
-
-# 从持久化快照还原用户配置。
-# 场景：agent 文件被 Delete 删掉、或仍是占位默认值，但快照里有真实值。
-# 这样重装/升级后能自动拿回配置，而不是退回占位符。
-SNAP="/boot/config/plugins/&name;/agent-vars.conf"
-if [ -f "$SNAP" ] &amp;&amp; [ -f "$AGENT_TPL" ]; then
-  NEEDS_RESTORE=0
-  if [ ! -f "$AGENT_CONF" ]; then
-    NEEDS_RESTORE=1
-  elif grep -Eq '^(RELAY_HOST=""|RELAY_PUSH_TOKEN="")$' "$AGENT_CONF" 2&gt;/dev/null; then
-    # A present-but-empty NotificationAgents file is also stale: restore the saved UI snapshot.
-    NEEDS_RESTORE=1
-  elif grep -q 'RELAY_HOST="RELAY_HOST"' "$AGENT_CONF" 2&gt;/dev/null; then
-    NEEDS_RESTORE=1
-  fi
-  if [ "$NEEDS_RESTORE" = "1" ]; then
-    python3 - "$SNAP" "$AGENT_TPL" "$AGENT_CONF" &lt;&lt;'PYRESTORE'
-import sys, re
-snap, tpl, out = sys.argv[1:4]
-vals = {}
-for line in open(snap, encoding="utf-8", errors="ignore"):
-    line = line.strip()
-    if line and not line.startswith("#") and "=" in line:
-        k, v = line.split("=", 1)
-        vals[k] = v
-if vals.get("RELAY_HOST", "RELAY_HOST") in ("", "RELAY_HOST"):
-    sys.exit(0)
-if vals.get("RELAY_PUSH_TOKEN", "RELAY_PUSH_TOKEN") in ("", "RELAY_PUSH_TOKEN"):
-    sys.exit(0)
-s = open(tpl, encoding="utf-8").read()
-m = re.search(r"[#]{6,100}(.*?)[#]{6,100}", s, re.S)
-if not m:
-    sys.exit(0)
-out_lines = []
-for line in m.group(1).splitlines():
-    if "=" not in line:
-        continue
-    k = line.split("=", 1)[0].strip()
-    v = vals.get(k)
-    if v is None:
-        v = line.split("=", 1)[1].strip().strip(chr(34))
-    out_lines.append(k + "=" + chr(34) + v + chr(34))
-s = s[:m.start(1)] + "\n" + "\n".join(out_lines) + "\n" + s[m.end(1):]
-open(out, "w", encoding="utf-8").write(s)
-PYRESTORE
-    chmod 0755 "$AGENT_CONF" 2&gt;/dev/null || true
-  fi
-fi
-
-# Unraid reads settings from the hash-delimited block only. The normalization
-# above already emits that block and exports each value; no extra migration.
-
-# 迁移：清理旧版写入的安装/测试事件文案。
-# 这些固定字符串来自插件安装失败事件或通知代理测试，不是用户期望的模板；若保留，
-# 每条后续通知都会显示相同的旧标题/正文，遮住真实 SUBJECT / DESCRIPTION。
-# 把这几个已知旧值视为未设置，让通知回退到当前事件内容。
-for F in "$AGENT_CONF" "/boot/config/plugins/&name;/agent-vars.conf" "/boot/config/plugins/&name;/wecom.hub.cfg"; do
-  [ -f "$F" ] || continue
-  python3 - "$F" &lt;&lt;'PYFALLBACK'
-import sys, re
-p = sys.argv[1]
-s = open(p, encoding="utf-8", errors="ignore").read()
-if "Notification" not in s and "No description" not in s and "plugin: wecom.hub.plg" not in s and "Plugin failed to install" not in s:
-    sys.exit(0)
-m = re.search(r"[#]{6,100}(.*?)[#]{6,100}", s, re.S)
-quoted = bool(m)
-seg = m.group(1) if m else s
-out, changed = [], False
-for line in seg.splitlines():
-    if "=" not in line:
-        out.append(line)
-        continue
-    k, v = line.split("=", 1)
-    k = k.strip()
-    val = v.strip().strip(chr(34)).strip(chr(39))
-    if k == "TITLE" and val in ("Notification", "plugin: wecom.hub.plg"):
-        val = ""
-        changed = True
-    elif k == "MESSAGE" and val in ("No description", "Plugin failed to install"):
-        val = ""
-        changed = True
-    out.append(k + "=" + (chr(34) + val + chr(34) if quoted else val))
-if not changed:
-    sys.exit(0)
-new_seg = "\n".join(out)
-if quoted:
-    s = s[:m.start(1)] + "\n" + new_seg + "\n" + s[m.end(1):]
-else:
-    s = new_seg + "\n"
-open(p, "w", encoding="utf-8").write(s)
-print("cleaned legacy fallback in %s" % p)
-PYFALLBACK
-done
+rm -f "$SNAP"
 
 # 指令服务开机钩子（若事件目录存在）
 EVENT_DIR="/usr/local/emhttp/plugins/dynamix/event/started"

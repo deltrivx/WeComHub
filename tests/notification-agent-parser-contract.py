@@ -1,60 +1,22 @@
 #!/usr/bin/env python3
-"""Simulate Unraid NotificationAgents.page parsing and v2.0.3 migration."""
-import pathlib
-import re
-
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-TEMPLATE = (ROOT / "scripts/agent-config-template.sh").read_text()
-XML = (ROOT / "agents/WeComHub.xml").read_text()
-SAVE = (ROOT / "wecom-hub-save.php").read_text()
-PLG = (ROOT / "wecom.hub.plg").read_text()
-KEYS = ("RELAY_HOST", "RELAY_PORT", "RELAY_PUSH_TOKEN", "MIN_IMPORTANCE", "TITLE", "MESSAGE")
-
-def require(condition, label):
-    if not condition:
-        raise SystemExit("FAIL " + label)
-    print("PASS " + label)
-
-def unraid_parse(text):
-    """Mirror the real page: assignments count only inside hash delimiters."""
-    m = re.search(r"(?m)^#{6,100}\s*\r?\n(.*?)^#{6,100}\s*$", text, re.S)
-    if not m:
-        return {}
-    return {k: v.strip().strip('"').strip("'") for k, v in re.findall(
-        r"(?m)^\s*(RELAY_HOST|RELAY_PORT|RELAY_PUSH_TOKEN|MIN_IMPORTANCE|TITLE|MESSAGE)=(.*)$", m.group(1))}
-
-# The crucial regression: same assignments, with versus without the real UI block.
-legacy = '#!/bin/bash\nRELAY_HOST="old-relay.example"\nRELAY_PORT="8555"\nRELAY_PUSH_TOKEN="legacy-token"\n'
-require(unraid_parse(legacy) == {}, "actual Unraid parser ignores assignments outside delimiters")
-require(unraid_parse(TEMPLATE).get("RELAY_HOST") == "" and unraid_parse(TEMPLATE).get("RELAY_PUSH_TOKEN") == "",
-        "new template parses safe blank defaults and port")
-require(unraid_parse(TEMPLATE).get("RELAY_PORT") == "8484", "new template parses configured default port")
-require('Default="RELAY_HOST"' not in XML and 'Default="RELAY_PUSH_TOKEN"' not in XML,
-        "XML defaults never expose variable-name placeholders")
-require('if (is_file($agent))' in SAVE and 'preg_replace' in SAVE and '############' in SAVE,
-        "save path rewrites agent into parser-compatible block")
-require('PYAGENTMIG' in PLG and 'parse(old)' in PLG,
-        "installer migrates legacy agents while preserving real values")
-require('RELAY_HOST=""|RELAY_PUSH_TOKEN=""' in PLG,
-        "installer restores present-but-empty agent config from UI snapshot")
-require('plugin: wecom.hub.plg' in PLG and 'Plugin failed to install' in PLG,
-        "installer clears stale plugin-install test title/body")
-
-# Exercise same migration semantics against an old file with existing values.
-old_values = {"RELAY_HOST": "old-relay.example", "RELAY_PORT": "8555", "RELAY_PUSH_TOKEN": "sentinel"}
-source = TEMPLATE
-block = re.search(r"(?m)^#{6,100}\s*\r?\n(.*?)^#{6,100}\s*$", source, re.S)
-assert block
-parsed = unraid_parse(source)
-parsed.update(old_values)
-new_block = "############\n" + "\n".join(k + '=“' + parsed.get(k, "") + '”' for k in KEYS) + "\n############"
-# Normalize quote syntax only for the behavioral check; this test never handles a real credential.
-new_block = new_block.replace('=“', '="').replace('”', '"')
-migrated = source[:block.start()] + new_block + source[block.end():]
-actual = unraid_parse(migrated)
-require(actual.get("RELAY_HOST") == "old-relay.example" and actual.get("RELAY_PORT") == "8555",
-        "legacy migration preserves active host and port inside parser block")
-require(actual.get("RELAY_PUSH_TOKEN") == "sentinel" and len(re.findall(r"(?m)^#{6,100}$", migrated)) >= 2,
-        "legacy migration preserves masked token and emits delimiters")
-
-print("Notification parser regression contracts passed")
+"""Regression tests for single-source WeComHub settings and thin Unraid agent."""
+from pathlib import Path
+ROOT=Path(__file__).resolve().parents[1]
+T=(ROOT/'scripts/agent-config-template.sh').read_text()
+X=(ROOT/'agents/WeComHub.xml').read_text()
+S=(ROOT/'wecom-hub-save.php').read_text()
+P=(ROOT/'wecom.hub.plg').read_text()
+N=(ROOT/'wecom-hub-notify-agent.sh').read_text()
+def req(ok,msg):
+ if not ok: raise SystemExit('FAIL '+msg)
+ print('PASS '+msg)
+req('<Variables>' not in X and '<Name>WeComHub 通知桥接</Name>' in X,'Unraid shows one clearly named thin notification bridge, with no duplicate fields')
+req('RELAY_HOST=' not in T and 'RELAY_PUSH_TOKEN=' not in T and 'exec "$AGENT"' in T,'agent template contains no second copy of relay settings')
+req("$agentTemplate = '/usr/local/emhttp/plugins/WeComHub/scripts/agent-config-template.sh'" in S and 'file_put_contents($agent, $wrapper' in S,'UI save keeps only a thin Unraid adapter')
+req('agent-vars.conf' not in S and 'RELAY_HOST' not in S.split("$agent =",1)[1].split("@shell_exec",1)[0],'UI save does not write a duplicate notification config store')
+req('CFG="/boot/config/plugins/WeComHub/wecom.hub.cfg"' in N and 'NOTIFY_RELAY_HOST' in N and 'NOTIFY_RELAY_PUSH_TOKEN' in N,'runtime reads canonical WeComHub main config')
+req('agent-vars.conf' not in N and 'SNAP=' not in N,'runtime does not write duplicate config snapshots')
+req('**标题：**' not in N and '[查看详情](' not in N and 'text = "\\n".join(lines)' in N,'WeCom text message has no literal Markdown syntax')
+req('NOTIFY_RELAY_HOST' in P and 'legacy.update(parse(agent_path))' in P and 'rm -f "$SNAP"' in P,'installer migrates legacy settings once to canonical main config')
+req('plugin: wecom.hub.plg' in P and 'Plugin failed to install' in P,'installer cleans known stale test title and body')
+print('Single-source notification-agent contracts passed')

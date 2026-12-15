@@ -6,7 +6,6 @@
 $CFG_DIR = '/boot/config/plugins/WeComHub';
 $CFG     = $CFG_DIR . '/wecom.hub.cfg';
 $WECOM_ENV = $CFG_DIR . '/wecom.env';
-$AGENT_VARS = $CFG_DIR . '/agent-vars.conf';
 
 header('Content-Type: application/json; charset=utf-8');
 
@@ -120,20 +119,6 @@ if (is_file($CFG)) {
         $existing[trim($k)] = trim($v);
     }
 }
-// Backfill active relay settings only when the main config has no saved value.
-$agentDefaults = [];
-foreach ([$AGENT_VARS, '/boot/config/plugins/dynamix/notifications/agents/WeComHub.sh'] as $source) {
-    if (!is_file($source)) { continue; }
-    foreach (file($source, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
-        if (preg_match('/^\s*(RELAY_HOST|RELAY_PORT|RELAY_PUSH_TOKEN|MIN_IMPORTANCE|TITLE|MESSAGE)=(.*)$/', $line, $m)) {
-            $v = trim($m[2]);
-            if (strlen($v) >= 2 && (($v[0] === '"' && substr($v, -1) === '"') || ($v[0] === "'" && substr($v, -1) === "'"))) { $v = substr($v, 1, -1); }
-            $agentDefaults[$m[1]] = $v;
-        }
-    }
-}
-$map = ['RELAY_HOST'=>'NOTIFY_RELAY_HOST','RELAY_PORT'=>'NOTIFY_RELAY_PORT','RELAY_PUSH_TOKEN'=>'NOTIFY_RELAY_PUSH_TOKEN','MIN_IMPORTANCE'=>'MIN_IMPORTANCE','TITLE'=>'TITLE','MESSAGE'=>'MESSAGE'];
-foreach ($map as $ak=>$ck) { if (!array_key_exists($ck, $existing) && isset($agentDefaults[$ak])) { $existing[$ck] = $agentDefaults[$ak]; } }
 $out = array_merge([
     'ENABLE_CMD'=>'yes','LOCAL_CMD_PORT'=>'8181','RESTART_ALLOW_PREFIX'=>'',
     'RELAY_HOST'=>'','RELAY_PORT'=>'8484','RELAY_PUSH_TOKEN'=>'',
@@ -169,52 +154,11 @@ $tmp = $CFG.'.tmp';
 if (@file_put_contents($tmp, implode("\n", $lines)."\n", LOCK_EX) === false || !@chmod($tmp,0600) || !@rename($tmp,$CFG)) { @unlink($tmp); fail('cannot save configuration'); }
 
 $agent = '/boot/config/plugins/dynamix/notifications/agents/WeComHub.sh';
-if (is_file($agent)) {
-    $agentValues = [
-        'RELAY_HOST' => $out['NOTIFY_RELAY_HOST'],
-        'RELAY_PORT' => $out['NOTIFY_RELAY_PORT'],
-        'RELAY_PUSH_TOKEN' => $out['NOTIFY_RELAY_PUSH_TOKEN'],
-        'MIN_IMPORTANCE' => $out['MIN_IMPORTANCE'],
-        'TITLE' => $out['TITLE'],
-        'MESSAGE' => $out['MESSAGE'],
-    ];
-    $content = file_get_contents($agent);
-    $keys = array_keys($agentValues);
-    $block = "############\\n";
-    $escaped = static fn($v) => '"'.str_replace(['\\\\','"','$','`'], ['\\\\\\\\','\\\\"','\\\\$','\\\\`'], (string)$v).'"';
-    foreach ($agentValues as $key => $value) { $block .= $key.'='.$escaped($value)."\\n"; }
-    $block .= "############";
-    if (preg_match('/(?m)^#{6,100}\\s*\\r?\\n.*?^#{6,100}\\s*$/s', $content)) {
-        $content = preg_replace('/(?m)^#{6,100}[ \\t]*\\r?\\n.*?^#{6,100}[ \\t]*$/s', $block, $content, 1);
-    } else {
-        // Upgrade older agents whose assignments were outside Unraid's parsed block.
-        $oldValues = [];
-        foreach ($keys as $key) {
-            if (preg_match('/(?m)^'.preg_quote($key, '/').'=(.*)$/', $content, $m)) {
-                $raw = trim($m[1]);
-                if (strlen($raw) >= 2 && (($raw[0] === '"' && substr($raw, -1) === '"') || ($raw[0] === "'" && substr($raw, -1) === "'"))) { $raw = substr($raw, 1, -1); }
-                $oldValues[$key] = stripcslashes($raw);
-            }
-        }
-        // Values just saved via this UI win; prior actual settings are backfilled only where blank.
-        $content = preg_replace('/(?m)^(?:'.implode('|', array_map(static fn($k) => preg_quote($k, '/'), $keys)).')=.*\\R?/', '', $content);
-        $content = preg_replace('/(?m)^export RELAY_HOST.*\\R?/', '', $content);
-        foreach ($agentValues as $key => $value) { if ((string)$value === '' && isset($oldValues[$key]) && $oldValues[$key] !== $key) { $agentValues[$key] = $oldValues[$key]; } }
-        $block = "############\\n";
-        foreach ($agentValues as $key => $value) { $block .= $key.'='.$escaped($value)."\\n"; }
-        $block .= "############";
-        $content = "#!/bin/bash\\n".$block."\\n".$content;
-    }
-    $content = preg_replace('/(?m)^export RELAY_HOST.*$/', '', $content);
-    $content = preg_replace('/(?m)^(#{6,100})\\s*$/', "$1\\nexport RELAY_HOST RELAY_PORT RELAY_PUSH_TOKEN MIN_IMPORTANCE TITLE MESSAGE", $content, 1);
-    if (@file_put_contents($agent, $content, LOCK_EX) === false) { fail('cannot update notification agent config'); }
-    chmod($agent, 0755);
-}
-$agentVars = '';
-foreach (['NOTIFY_RELAY_HOST'=>'RELAY_HOST','NOTIFY_RELAY_PORT'=>'RELAY_PORT','NOTIFY_RELAY_PUSH_TOKEN'=>'RELAY_PUSH_TOKEN','MIN_IMPORTANCE'=>'MIN_IMPORTANCE','TITLE'=>'TITLE','MESSAGE'=>'MESSAGE'] as $cfgKey=>$agentKey) {
-    $agentVars .= $agentKey.'='.$out[$cfgKey]."\n";
-}
-@file_put_contents($CFG_DIR.'/agent-vars.conf', $agentVars, LOCK_EX); @chmod($CFG_DIR.'/agent-vars.conf',0600);
+$agentTemplate = '/usr/local/emhttp/plugins/WeComHub/scripts/agent-config-template.sh';
+if (!is_file($agentTemplate)) { fail('notification adapter template is missing'); }
+$wrapper = file_get_contents($agentTemplate);
+if ($wrapper === false || !str_contains($wrapper, 'wecom-hub-notify-agent.sh')) { fail('invalid notification adapter template'); }
+if (@file_put_contents($agent, $wrapper, LOCK_EX) === false || !@chmod($agent, 0755)) { fail('cannot update notification adapter'); }
 @shell_exec('/etc/rc.d/rc.WeComHub restart >/dev/null 2>&1 &');
 echo json_encode(['ok'=>true]);
 ?>
