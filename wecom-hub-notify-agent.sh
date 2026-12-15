@@ -1,26 +1,10 @@
 #!/bin/bash
 # WeComHub notification agent (program body).
 #
-# This is the implementation half. It is deployed by the plugin into the plugin
-# directory and updated on every plugin upgrade.
-#
-# The matching half is the agent file at
-#   /boot/config/plugins/dynamix/notifications/agents/WeComHub.sh
-# which holds ONLY the user's variables and then execs this script. Keeping the
-# two halves separate means:
-#   - upgrading the plugin updates this logic
-#   - user configuration in the agent file is never overwritten
-#
-# Unraid's notify subsystem injects these variables:
-#   EVENT, SUBJECT, DESCRIPTION, IMPORTANCE, CONTENT, LINK, HOSTNAME, TIMESTAMP
-#
-# Manual test:
-#   EVENT="My Event" SUBJECT="My Subject" DESCRIPTION="My Description" \
-#   RELAY_HOST=your-relay RELAY_PUSH_TOKEN=your-token \
-#   bash /usr/local/emhttp/plugins/WeComHub/wecom-hub-notify-agent.sh
-#
-# If a notification does not arrive, check /var/log/notify_WeComHub.
-############
+# The Unraid notification-agent entry is a thin adapter. The single source of truth
+# for relay credentials and formatting is the main WeComHub UI config below.
+# Unraid supplies EVENT/SUBJECT/DESCRIPTION/etc as environment variables.
+
 
 SCRIPTNAME=$(basename "$0")
 LOG="/var/log/notify_WeComHub"
@@ -39,19 +23,21 @@ CONTENT="${CONTENT:-}"
 LINK="${LINK:-}"
 HOSTNAME="${HOSTNAME:-$(hostname)}"
 
-# 保存用户原始配置值（未经过任何兜底解析），仅供快照持久化使用。
-# 只有原始值才写进快照；空值表示“跟随 subject/description”，还原后仍动态解析。
-RAW_TITLE="${TITLE:-}"
-RAW_MESSAGE="${MESSAGE:-}"
+# Canonical settings are managed in Settings → WeComHub and stored in wecom.hub.cfg.
+# Only fall back to inherited variables for legacy/manual invocations if a key is absent.
+CFG="/boot/config/plugins/WeComHub/wecom.hub.cfg"
+cfg_has() { [ -r "$CFG" ] && grep -q "^$1=" "$CFG"; }
+cfg_get() { awk -v key="$1" 'index($0,key "=")==1 { print substr($0,length(key)+2); exit }' "$CFG" 2>/dev/null; }
+if [ -r "$CFG" ]; then
+  cfg_has NOTIFY_RELAY_HOST && RELAY_HOST="$(cfg_get NOTIFY_RELAY_HOST)"
+  cfg_has NOTIFY_RELAY_PORT && RELAY_PORT="$(cfg_get NOTIFY_RELAY_PORT)"
+  cfg_has NOTIFY_RELAY_PUSH_TOKEN && RELAY_PUSH_TOKEN="$(cfg_get NOTIFY_RELAY_PUSH_TOKEN)"
+  cfg_has MIN_IMPORTANCE && MIN_IMPORTANCE="$(cfg_get MIN_IMPORTANCE)"
+  cfg_has TITLE && TITLE="$(cfg_get TITLE)"
+  cfg_has MESSAGE && MESSAGE="$(cfg_get MESSAGE)"
+fi
 
-# 迁移：旧版曾把兜底文案 "Notification" / "No description" 写进配置与快照。
-# 这些不是用户填的真实值，必须视为“未设置”，否则每条通知都显示假标题/假详情。
-if [[ "${RAW_TITLE}" == "Notification" ]]; then
-  RAW_TITLE=""
-fi
-if [[ "${RAW_MESSAGE}" == "No description" ]]; then
-  RAW_MESSAGE=""
-fi
+# Empty title/message follows each real Unraid event; no legacy snapshot is written.
 
 # Turn literal \n sequences into real line breaks.
 if [[ -n "${DESCRIPTION}" ]]; then
@@ -72,18 +58,10 @@ RELAY_PORT="${RELAY_PORT:-8484}"
 RELAY_PUSH_TOKEN="${RELAY_PUSH_TOKEN:-}"
 MIN_IMPORTANCE="${MIN_IMPORTANCE:-normal}"
 
-# Silently exit when not configured so other notification paths keep running.
-# The placeholder values count as "not configured".
-if [[ -z "${RELAY_HOST}" || "${RELAY_HOST}" == "RELAY_HOST" \
-   || -z "${RELAY_PUSH_TOKEN}" || "${RELAY_PUSH_TOKEN}" == "RELAY_PUSH_TOKEN" ]]; then
-  echo "$(date) not configured (Relay Host / Push Token), skipping" >>"$LOG"
+if [[ -z "${RELAY_HOST}" || -z "${RELAY_PUSH_TOKEN}" ]]; then
+  echo "$(date) notification relay is not configured in WeComHub settings; skipping" >>"$LOG"
   exit 0
 fi
-
-# 配置持久化：仅在配置有效时，把当前变量镜像到持久化快照。
-# agent 配置文件（用户在通知代理页填写处）可能被 Delete 删除或丢失；
-# 快照让重装/升级后能自动还原配置，而不是退回占位默认值。
-# 注意：本文件在 plg 的 <FILE> 清单内，每次升级都会更新，因此该逻辑能覆盖存量用户。
 
 case "${MIN_IMPORTANCE}" in
   alert)   [[ "${IMPORTANCE}" == "alert" ]] || exit 0 ;;
@@ -93,32 +71,11 @@ esac
 # Drop any global proxy so the request is not routed through a LAN proxy.
 unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY
 
-# Fall back to the most informative field available; never fabricate text.
-# Title falls back to EVENT (meaningful), message falls back to CONTENT.
 TITLE="${TITLE:-${SUBJECT:-${EVENT}}}"
 MESSAGE="${MESSAGE:-${DESCRIPTION:-${CONTENT}}}"
 
-# 配置持久化：仅在配置有效时，把当前变量镜像到持久化快照。
-# agent 配置文件（用户在通知代理页填写处）可能被 Delete 删除或丢失；
-# 快照让重装/升级后能自动还原配置，而不是退回占位默认值。
-# 位置必须在 TITLE/MESSAGE 解析之后，否则快照会存到空值。
-# 本文件在 plg 的 <FILE> 清单内，每次升级都会更新，因此该逻辑能覆盖存量用户。
-SNAP="/boot/config/plugins/WeComHub/agent-vars.conf"
-mkdir -p "/boot/config/plugins/WeComHub" 2>/dev/null
-{
-  printf 'RELAY_HOST=%s\n' "${RELAY_HOST}"
-  printf 'RELAY_PORT=%s\n' "${RELAY_PORT}"
-  printf 'RELAY_PUSH_TOKEN=%s\n' "${RELAY_PUSH_TOKEN}"
-  printf 'MIN_IMPORTANCE=%s\n' "${MIN_IMPORTANCE}"
-  # Persist only the user's raw values. Empty means "follow subject/description",
-  # so restoring never bakes fallback text into the configuration.
-  printf 'TITLE=%s\n' "${RAW_TITLE}"
-  printf 'MESSAGE=%s\n' "${RAW_MESSAGE}"
-} > "$SNAP" 2>/dev/null
-chmod 0600 "$SNAP" 2>/dev/null
-
 export WH_EVENT="${EVENT}"
-export WH_IMPORTANCE="${IMPORTANCE}"
+="${IMPORTANCE}"
 export WH_CONTENT="${CONTENT}"
 export WH_LINK="${LINK}"
 export WH_HOSTNAME="${HOSTNAME}"
@@ -144,17 +101,20 @@ hostname = os.environ.get("WH_HOSTNAME", "")
 title = os.environ.get("WH_TITLE", "")
 message = os.environ.get("WH_MESSAGE", "")
 
-# Keep the payload contract compatible with the relay: token + text is the core
-# pair (text is the rendered markdown body). The remaining fields are optional
-# extensions the relay may ignore.
-text = "【%s 通知】\n> 事件：%s\n> 重要性：%s\n\n**标题：** %s" % (
-    hostname or "Unraid", event, imp, title)
+# Send plain text: the WeCom text API does not render Markdown delimiters.
+lines = [
+    "【%s 通知】" % (hostname or "Unraid"),
+    "事件：%s" % event,
+    "重要性：%s" % imp,
+    "标题：%s" % title,
+]
 if message:
-    text += "\n\n**详情：**\n" + message
+    lines.extend(["", "详情：", message])
 if content and content != message:
-    text += "\n\n" + content
+    lines.extend(["", "内容：", content])
 if link:
-    text += "\n\n[查看详情](%s)" % link
+    lines.extend(["", "查看详情：%s" % link])
+text = "\n".join(lines)
 
 payload = {
     "token": token,
